@@ -38,7 +38,8 @@ export async function loader({ request }) {
     }) || [];
 
   const savedComparisons = await db.priceComparison.findMany({
-    where: { shop: session.shop },
+    where: { shop: session.shop, productId: { in: products.map((product) => product.id) } },
+    select: { productId: true, competitorPrice: true, competitorUrl: true, updatedAt: true },
   });
 
   const comparisons = {};
@@ -91,6 +92,7 @@ function ProductRow({ product, savedComparison }) {
     ? product.price - competitorNumber
     : null;
 
+  const percentage = difference !== null && competitorNumber > 0 ? (difference / competitorNumber) * 100 : null;
   const isSaving = fetcher.state !== "idle";
   const saved = fetcher.data?.success === true;
   const error = fetcher.data?.success === false ? fetcher.data.error : null;
@@ -173,12 +175,12 @@ function ProductRow({ product, savedComparison }) {
         ) : difference > 0 ? (
           <div style={styles.dearer}>
             +{formatMoney(difference)}
-            <div style={styles.smallText}>Your Shopify price is dearer</div>
+            <div style={styles.smallText}>Your Shopify price is dearer{percentage !== null ? ` (${percentage.toFixed(1)}%)` : ""}</div>
           </div>
         ) : difference < 0 ? (
           <div style={styles.cheaper}>
             {formatMoney(difference)}
-            <div style={styles.smallText}>Your Shopify price is cheaper</div>
+            <div style={styles.smallText}>Your Shopify price is cheaper{percentage !== null ? ` (${Math.abs(percentage).toFixed(1)}%)` : ""}</div>
           </div>
         ) : (
           <div style={styles.same}>
@@ -209,6 +211,8 @@ function ProductRow({ product, savedComparison }) {
 export default function Index() {
   const { products, comparisons } = useLoaderData();
   const savedCount = Object.keys(comparisons || {}).length;
+  const [search, setSearch] = useState("");
+  const visibleProducts = products.filter((product) => product.title.toLowerCase().includes(search.trim().toLowerCase()));
 
   return (
     <div style={styles.page}>
@@ -219,13 +223,18 @@ export default function Index() {
           results.
         </p>
         <div style={styles.summary}>
-          {products.length} products loaded · {savedCount} comparisons saved
+          {products.length} products loaded · {savedCount} comparisons saved for loaded products
         </div>
       </div>
 
       <div style={styles.card}>
-        {products.length === 0 ? (
-          <div style={styles.empty}>No Shopify products found.</div>
+        <div style={{ padding: "16px" }}>
+          <label style={styles.label} htmlFor="product-search">Search loaded products</label>
+          <input id="product-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by product name" style={styles.urlInput} />
+          <span style={{ marginLeft: "12px" }}>{visibleProducts.length} of {products.length} shown</span>
+        </div>
+        {visibleProducts.length === 0 ? (
+          <div style={styles.empty}>{products.length ? "No matching products." : "No Shopify products found."}</div>
         ) : (
           <div style={styles.tableWrapper}>
             <table style={styles.table}>
@@ -239,7 +248,7 @@ export default function Index() {
                 </tr>
               </thead>
               <tbody>
-                {products.map((product) => (
+                {visibleProducts.map((product) => (
                   <ProductRow
                     key={product.id}
                     product={product}
