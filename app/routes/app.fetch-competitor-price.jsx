@@ -32,7 +32,7 @@ export async function action({ request }) {
     const bodyDeadline = Date.now() + 2000;
     let timer;
     try {
-      while (true) {
+      for (;;) {
         const { done, value } = await Promise.race([
           reader.read(),
           new Promise((_, reject) => {

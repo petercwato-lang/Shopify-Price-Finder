@@ -178,7 +178,7 @@ const currencyCode = (value) => /^[A-Z]{3}$/.test(String(value ?? "").toUpperCas
 export function availabilityFrom(value) {
   if (value === true) return "in_stock";
   if (value === false) return "out_of_stock";
-  const token = String(value ?? "").split(/[\/#]/).pop().toLowerCase().replace(/[_ -]/g, "");
+  const token = String(value ?? "").split(/[/#]/).pop().toLowerCase().replace(/[_ -]/g, "");
   if (["outofstock", "unavailable", "soldout", "discontinued"].includes(token)) return "out_of_stock";
   if (["preorder", "presale", "backorder"].includes(token)) return "preorder";
   if (["instock", "available", "limitedavailability", "onlineonly"].includes(token)) return "in_stock";
