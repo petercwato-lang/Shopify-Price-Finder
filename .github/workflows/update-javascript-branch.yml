@@ -1,9 +1,8 @@
-name: Update JavaScript branch
+name: Update JavaScript branch (manual only)
 
+# Price Finder is already JavaScript on main. Do not run the upstream
+# template's branch conversion and PR generator on each app commit.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 jobs:

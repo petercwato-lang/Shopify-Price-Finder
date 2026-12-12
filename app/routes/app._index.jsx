@@ -1,6 +1,7 @@
+/* eslint react/prop-types: off -- This JavaScript dashboard uses internal loader data and row props. */
 import { Link, useFetcher, useLoaderData, useLocation, useNavigation } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import db from "../db.server";
 import { authenticate } from "../shopify.server";
@@ -23,6 +24,7 @@ function formatMoney(value, currency) {
 
 function ProductRow({ product, savedComparison, currency, hidden }) {
   const shopify = useAppBridge();
+  const id = useId();
   const [checking, setChecking] = useState(false);
   const [quote, setQuote] = useState(null);
   const [checkError, setCheckError] = useState("");
@@ -119,9 +121,10 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
           <input type="hidden" name="shopifyPrice" value={product.price} />
 
           <div style={styles.fieldGroup}>
-            <label style={styles.label}>Competitor price ({currency})</label>
+            <label style={styles.label} htmlFor={id + "-price"}>Competitor price ({currency})</label>
             <input
               type="number"
+              id={id + "-price"}
               name="competitorPrice"
               min="0"
               step={10 ** -new Intl.NumberFormat("en-AU", { style: "currency", currency }).resolvedOptions().maximumFractionDigits}
@@ -134,13 +137,14 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
           </div>
 
           <div style={styles.fieldGroup}>
-            <label style={styles.label}>Competitor URL</label>
+            <label style={styles.label} htmlFor={id + "-url"}>Competitor URL</label>
             <input
               type="text"
               inputMode="url"
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck="false"
+              id={id + "-url"}
               name="competitorUrl"
               placeholder="competitor.com/product"
               value={competitorUrl}

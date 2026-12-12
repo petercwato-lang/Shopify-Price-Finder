@@ -197,7 +197,7 @@ export function parseShopifyJson(text, url) {
   const variants = data?.variants;
   if (!Array.isArray(variants) || !variants.length) return null;
   const selectedId = new URL(url).searchParams.get("variant");
-  let variant = selectedId ? variants.find((v) => String(v.id) === selectedId) : variants[0];
+  const variant = selectedId ? variants.find((v) => String(v.id) === selectedId) : variants[0];
   if (!variant || (!selectedId && variants.some((v) => v.price !== variant.price || v.available !== variant.available))) throw ambiguous();
   const price = parsePrice(variant.price);
   const regular = parsePrice(variant.compare_at_price);

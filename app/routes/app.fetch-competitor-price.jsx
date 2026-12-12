@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { authenticate } from "../shopify.server";
 import { extractCompetitorPrice, PriceExtractionError } from "../competitor-price.server";
 
