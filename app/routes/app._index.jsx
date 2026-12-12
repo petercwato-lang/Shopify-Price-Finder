@@ -1,70 +1,32 @@
-import { useFetcher, useLoaderData } from "react-router";
+import { Link, useFetcher, useLoaderData, useLocation, useNavigation } from "react-router";
+import { useAppBridge } from "@shopify/app-bridge-react";
 import { useEffect, useState } from "react";
 
 import db from "../db.server";
 import { authenticate } from "../shopify.server";
+import { loadCataloguePage } from "../catalogue.server";
 
 export async function loader({ request }) {
   const { admin, session } = await authenticate.admin(request);
-
-  const response = await admin.graphql(`
-    #graphql
-    query PriceFinderProducts {
-      products(first: 50) {
-        nodes {
-          id
-          title
-          variants(first: 1) {
-            nodes {
-              id
-              price
-            }
-          }
-        }
-      }
-    }
-  `);
-
-  const result = await response.json();
-
-  const products =
-    result?.data?.products?.nodes?.map((product) => {
-      const firstVariant = product.variants?.nodes?.[0];
-      return {
-        id: product.id,
-        title: product.title,
-        price: Number(firstVariant?.price || 0),
-      };
-    }) || [];
-
-  const savedComparisons = await db.priceComparison.findMany({
-    where: { shop: session.shop, productId: { in: products.map((product) => product.id) } },
-    select: { productId: true, competitorPrice: true, competitorUrl: true, updatedAt: true },
-  });
-
-  const comparisons = {};
-  for (const comparison of savedComparisons) {
-    comparisons[comparison.productId] = {
-      competitorPrice: comparison.competitorPrice,
-      competitorUrl: comparison.competitorUrl,
-      updatedAt: comparison.updatedAt,
-    };
-  }
-
-  return { products, comparisons };
+  return loadCataloguePage({ admin, db, shop: session.shop, url: request.url });
 }
 
-function formatMoney(value) {
+function formatMoney(value, currency) {
   const number = Number(value);
-  if (!Number.isFinite(number)) return "$0.00";
+  if (value === null || !Number.isFinite(number)) return "Unavailable";
 
   return new Intl.NumberFormat("en-AU", {
     style: "currency",
-    currency: "AUD",
+    currency,
   }).format(number);
 }
 
-function ProductRow({ product, savedComparison }) {
+function ProductRow({ product, savedComparison, currency, hidden }) {
+  const shopify = useAppBridge();
+  const [checking, setChecking] = useState(false);
+  const [quote, setQuote] = useState(null);
+  const [checkError, setCheckError] = useState("");
+  const [confirmedCurrency, setConfirmedCurrency] = useState(false);
   const fetcher = useFetcher();
   const [competitorPrice, setCompetitorPrice] = useState(
     savedComparison?.competitorPrice ?? "",
@@ -85,26 +47,70 @@ function ProductRow({ product, savedComparison }) {
     }
   }, [fetcher.data]);
 
+  async function checkPrice() {
+    setChecking(true);
+    setQuote(null);
+    setCheckError("");
+    setConfirmedCurrency(false);
+    try {
+      const token = await shopify.idToken();
+      const response = await fetch("/app/fetch-competitor-price", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ url: competitorUrl }),
+        signal: AbortSignal.timeout(15000),
+        redirect: "error",
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success || !data.result) {
+        setCheckError(data.error || "Price check failed. Enter the price manually.");
+      } else {
+        setQuote(data.result);
+      }
+    } catch {
+      setCheckError("Could not check the price. Refresh the app or enter it manually.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  function useQuote() {
+    if (!quote || (quote.currency && quote.currency !== currency) ||
+        (!quote.currency && !confirmedCurrency)) return;
+    setCompetitorPrice(String(quote.price));
+    setCompetitorUrl(quote.url);
+    setQuote(null);
+    setConfirmedCurrency(false);
+  }
+
   const competitorNumber = Number(competitorPrice);
   const hasCompetitorPrice =
-    competitorPrice !== "" && Number.isFinite(competitorNumber);
+    String(competitorPrice).trim() !== "" && Number.isFinite(competitorNumber) && competitorNumber >= 0 && product.price !== null;
   const difference = hasCompetitorPrice
-    ? product.price - competitorNumber
+    ? Math.round((product.price - competitorNumber) * 1e6) / 1e6
     : null;
 
   const percentage = difference !== null && competitorNumber > 0 ? (difference / competitorNumber) * 100 : null;
   const isSaving = fetcher.state !== "idle";
-  const saved = fetcher.data?.success === true;
+  const saved = fetcher.data?.success === true &&
+    Number(competitorPrice) === Number(fetcher.data?.comparison?.competitorPrice) &&
+    competitorUrl === fetcher.data?.comparison?.competitorUrl;
   const error = fetcher.data?.success === false ? fetcher.data.error : null;
-  const hasSavedComparison = Boolean(savedComparison || saved);
+  const hasSavedComparison = Boolean(savedComparison || fetcher.data?.success);
+  let link = null;
+  try {
+    const url = new URL(competitorUrl.includes("://") ? competitorUrl : "https://" + competitorUrl);
+    if (["https:", "http:"].includes(url.protocol) && url.hostname.includes(".") && !url.username && !url.password) link = url.href;
+  } catch { /* Keep invalid links inactive. */ }
 
   return (
-    <tr>
+    <tr hidden={hidden}>
       <td style={styles.cell}>
         <strong>{product.title}</strong>
+        {product.variantTitle && product.variantTitle !== "Default Title" && <div style={styles.hint}>First variant: {product.variantTitle}</div>}
       </td>
 
-      <td style={styles.cell}>{formatMoney(product.price)}</td>
+      <td style={styles.cell}>{formatMoney(product.price, currency)}</td>
 
       <td style={styles.cell}>
         <fetcher.Form method="post" action="/app/save-comparison">
@@ -113,12 +119,12 @@ function ProductRow({ product, savedComparison }) {
           <input type="hidden" name="shopifyPrice" value={product.price} />
 
           <div style={styles.fieldGroup}>
-            <label style={styles.label}>Competitor price</label>
+            <label style={styles.label}>Competitor price ({currency})</label>
             <input
               type="number"
               name="competitorPrice"
               min="0"
-              step="0.01"
+              step={10 ** -new Intl.NumberFormat("en-AU", { style: "currency", currency }).resolvedOptions().maximumFractionDigits}
               placeholder="0.00"
               value={competitorPrice}
               onChange={(event) => setCompetitorPrice(event.target.value)}
@@ -138,7 +144,13 @@ function ProductRow({ product, savedComparison }) {
               name="competitorUrl"
               placeholder="competitor.com/product"
               value={competitorUrl}
-              onChange={(event) => setCompetitorUrl(event.target.value)}
+              onChange={(event) => {
+                setCompetitorUrl(event.target.value);
+                setQuote(null);
+                setCheckError("");
+                setConfirmedCurrency(false);
+              }}
+              disabled={checking}
               style={styles.urlInput}
             />
             <div style={styles.hint}>
@@ -146,13 +158,40 @@ function ProductRow({ product, savedComparison }) {
             </div>
           </div>
 
+          <div style={{ marginBottom: 12 }}>
+            <button type="button" style={styles.checkButton} onClick={checkPrice}
+              disabled={checking || isSaving || !competitorUrl.trim()}>
+              {checking ? "Checking price…" : "Check competitor price"}
+            </button>
+            {checkError && <div role="status" style={styles.rowError}>{checkError}</div>}
+            {quote && (
+              <div style={styles.quote} role="status">
+                <strong>{quote.currency ? formatMoney(quote.price, quote.currency) : String(quote.price) + " (currency unknown)"}</strong>
+                <div>{quote.title || "Product price"} · {quote.source}</div>
+                <div>Stock: {quote.availability.replaceAll("_", " ")}</div>
+                {quote.compareAtPrice !== null && <div>Regular price: {quote.currency ? formatMoney(quote.compareAtPrice, quote.currency) : quote.compareAtPrice}</div>}
+                <div>Check the exact product, variant, stock and currency before using this price.</div>
+                {quote.currency && quote.currency !== currency && <div style={styles.rowError}>Different currency — enter a verified {currency} price manually.</div>}
+                {!quote.currency && (
+                  <label style={{ display: "block", marginTop: 8 }}>
+                    <input type="checkbox" checked={confirmedCurrency} onChange={(event) => setConfirmedCurrency(event.target.checked)} />
+                    {" "}I verified this price is in {currency}
+                  </label>
+                )}
+                <button type="button" style={styles.checkButton} onClick={useQuote}
+                  disabled={Boolean(quote.currency && quote.currency !== currency) || (!quote.currency && !confirmedCurrency)}>
+                  Use this price
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="submit"
             style={{
               ...styles.saveButton,
               ...(isSaving ? styles.disabledButton : {}),
             }}
-            disabled={isSaving}
+            disabled={isSaving || checking || product.price === null}
           >
             {isSaving
               ? "Saving..."
@@ -171,29 +210,29 @@ function ProductRow({ product, savedComparison }) {
 
       <td style={styles.cell}>
         {difference === null ? (
-          <span style={styles.muted}>Enter competitor price</span>
+          <span style={styles.muted}>{product.price === null ? "Shopify price unavailable" : "Enter competitor price"}</span>
         ) : difference > 0 ? (
           <div style={styles.dearer}>
-            +{formatMoney(difference)}
+            +{formatMoney(difference, currency)}
             <div style={styles.smallText}>Your Shopify price is dearer{percentage !== null ? ` (${percentage.toFixed(1)}%)` : ""}</div>
           </div>
         ) : difference < 0 ? (
           <div style={styles.cheaper}>
-            {formatMoney(difference)}
+            {formatMoney(difference, currency)}
             <div style={styles.smallText}>Your Shopify price is cheaper{percentage !== null ? ` (${Math.abs(percentage).toFixed(1)}%)` : ""}</div>
           </div>
         ) : (
           <div style={styles.same}>
-            {formatMoney(0)}
+            {formatMoney(0, currency)}
             <div style={styles.smallText}>Same price</div>
           </div>
         )}
       </td>
 
       <td style={styles.cell}>
-        {competitorUrl ? (
+        {competitorUrl.trim() && link ? (
           <a
-            href={competitorUrl}
+            href={link}
             target="_blank"
             rel="noreferrer"
             style={styles.link}
@@ -201,7 +240,7 @@ function ProductRow({ product, savedComparison }) {
             Open competitor
           </a>
         ) : (
-          <span style={styles.muted}>No URL saved</span>
+          <span style={styles.muted}>{competitorUrl.trim() ? "Invalid link" : "No competitor link"}</span>
         )}
       </td>
     </tr>
@@ -209,7 +248,17 @@ function ProductRow({ product, savedComparison }) {
 }
 
 export default function Index() {
-  const { products, comparisons } = useLoaderData();
+  const { products, comparisons, currency, pageInfo } = useLoaderData();
+  const location = useLocation();
+  const navigation = useNavigation();
+  function cataloguePage(direction, cursor) {
+    const params = new URLSearchParams(location.search);
+    params.delete("after");
+    params.delete("before");
+    params.delete("id_token");
+    params.set(direction, cursor);
+    return location.pathname + "?" + params.toString();
+  }
   const savedCount = Object.keys(comparisons || {}).length;
   const [search, setSearch] = useState("");
   const visibleProducts = products.filter((product) => product.title.toLowerCase().includes(search.trim().toLowerCase()));
@@ -219,11 +268,10 @@ export default function Index() {
       <div style={styles.header}>
         <h1 style={styles.title}>Shopify Price Finder</h1>
         <p style={styles.subtitle}>
-          Compare your Shopify product prices with competitors and save the
-          results.
+          Compare Shopify prices with public competitor prices. Check and review a quote before using it.
         </p>
         <div style={styles.summary}>
-          {products.length} products loaded · {savedCount} comparisons saved for loaded products
+          {products.length} products on this page · {savedCount} saved comparisons on this page · {currency}
         </div>
       </div>
 
@@ -232,9 +280,17 @@ export default function Index() {
           <label style={styles.label} htmlFor="product-search">Search loaded products</label>
           <input id="product-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by product name" style={styles.urlInput} />
           <span style={{ marginLeft: "12px" }}>{visibleProducts.length} of {products.length} shown</span>
+          <p style={styles.hint}>Search filters this page. Use Previous / Next to browse the catalogue in batches of 50. Unsaved entries are lost when changing pages.</p>
+          <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+            {pageInfo?.hasPreviousPage && pageInfo.startCursor && <Link to={cataloguePage("before", pageInfo.startCursor)} style={styles.link}>Previous 50</Link>}
+            {pageInfo?.hasNextPage && pageInfo.endCursor && <Link to={cataloguePage("after", pageInfo.endCursor)} style={styles.link}>Next 50</Link>}
+            {navigation.state !== "idle" && <span role="status">Loading…</span>}
+          </div>
+          <p style={{ color: "#6d7175", fontSize: 13 }}>Development preview: saving comparisons is still under investigation. Price checks do not save or change any Shopify prices.</p>
         </div>
-        {visibleProducts.length === 0 ? (
-          <div style={styles.empty}>{products.length ? "No matching products." : "No Shopify products found."}</div>
+        {products.length > 0 && visibleProducts.length === 0 && <div style={styles.empty}>No matching products on this page.</div>}
+        {products.length === 0 ? (
+          <div style={styles.empty}>No Shopify products found.</div>
         ) : (
           <div style={styles.tableWrapper}>
             <table style={styles.table}>
@@ -248,10 +304,12 @@ export default function Index() {
                 </tr>
               </thead>
               <tbody>
-                {visibleProducts.map((product) => (
+                {products.map((product) => (
                   <ProductRow
                     key={product.id}
                     product={product}
+                    currency={currency}
+                    hidden={!visibleProducts.includes(product)}
                     savedComparison={comparisons?.[product.id] || null}
                   />
                 ))}
@@ -342,6 +400,8 @@ const styles = {
     cursor: "pointer",
   },
   disabledButton: { opacity: 0.6, cursor: "wait" },
+  checkButton: { padding: "9px 14px", marginTop: 6, background: "#fff", border: "1px solid #a6b4b0", borderRadius: 6, color: "#155c4b", fontWeight: 600, cursor: "pointer" },
+  quote: { marginTop: 8, padding: 10, border: "1px solid #d3e0dc", borderRadius: 6, background: "#f1f8f5", fontSize: 13, maxWidth: 280, lineHeight: 1.5 },
   savedMessage: {
     marginTop: "8px",
     color: "#008060",
@@ -364,3 +424,4 @@ const styles = {
   link: { color: "#2c6ecb", fontWeight: 600, textDecoration: "none" },
   empty: { padding: "40px", textAlign: "center", color: "#6d7175" },
 };
+
