@@ -12,6 +12,7 @@ export class PriceExtractionError extends Error {
   }
 }
 const error = (code, message) => new PriceExtractionError(code, message);
+const rateLimited = () => error("RATE_LIMITED", "Website is limiting automated checks (HTTP 429). Wait before retrying, or enter the verified price manually.");
 const TIME_LIMIT = 8000;
 const BYTE_LIMIT = 2 * 1024 * 1024;
 const MAX_REQUESTS = 4;
@@ -112,6 +113,11 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
         finish(null, { status, location: res.headers.location });
         return;
       }
+      if (status === 429) {
+        res.destroy();
+        finish(rateLimited());
+        return;
+      }
       if (status !== 200) {
         res.destroy();
         finish(error("HTTP_ERROR", "Website returned HTTP " + status + "."));
@@ -160,6 +166,7 @@ async function safePage(raw, budget, deps) {
       url = validateUrl(new URL(page.location, url).href);
       continue;
     }
+    if (page.status === 429) throw rateLimited();
     if (page.status !== 200 || typeof page.text !== "string") throw error("HTTP_ERROR", "Website could not be read.");
     return { ...page, url: url.href };
   }

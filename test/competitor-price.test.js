@@ -137,3 +137,30 @@ test("real transport timeout closes the request",async()=>{
   await assert.rejects(()=>requestPage(new URL(url),"93.184.215.14",{deadline:Date.now()+20,bytes:100},fakeRequest),{code:"TIMEOUT"});
   assert.equal(destroyed,true);
 });
+
+
+test("HTTP 429 stops all fallback requests", async () => {
+  let calls = 0;
+  await assert.rejects(() => extractCompetitorPrice(url, {resolve: resolver, requestPage: async () => {
+    calls++;
+    return {status: 429};
+  }}), {code: "RATE_LIMITED"});
+  assert.equal(calls, 1);
+});
+test("HTTP 429 is classified separately by the transport", async () => {
+  const { requestPage } = await import("../app/competitor-price.server.js");
+  const { EventEmitter } = await import("node:events");
+  const fakeRequest = (_url, _options, respond) => {
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = 429;
+      res.headers = {};
+      res.destroy = () => {};
+      respond(res);
+    };
+    return req;
+  };
+  await assert.rejects(() => requestPage(new URL(url), "93.184.215.14", {deadline: Date.now()+1000, bytes: 100}, fakeRequest), {code: "RATE_LIMITED"});
+});
