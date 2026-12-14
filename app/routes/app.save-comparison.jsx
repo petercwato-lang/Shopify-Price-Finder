@@ -19,9 +19,16 @@ function normalizeCompetitorUrl(value) {
   }
 }
 
+const reply = (data, status = 200) => Response.json(data, {
+  status, headers: { "Cache-Control": "no-store" },
+});
+
 export async function action({ request }) {
   const { session } = await authenticate.admin(request);
-  const formData = await request.formData();
+  if (request.method !== "POST") return reply({ success: false, error: "Use POST." }, 405);
+  let formData;
+  try { formData = await request.formData(); }
+  catch { return reply({ success: false, error: "Invalid comparison request." }, 400); }
 
   const productId = String(formData.get("productId") || "");
   const productTitle = String(formData.get("productTitle") || "");
@@ -29,7 +36,7 @@ export async function action({ request }) {
   const competitorPriceValue = String(formData.get("competitorPrice") || "");
   const competitorUrlInput = String(formData.get("competitorUrl") || "");
 
-  const fail = (error) => ({ success: false, productId, error });
+  const fail = (error) => reply({ success: false, productId, error }, 400);
 
   if (!productId) return fail("Missing product ID.");
   if (!productTitle) return fail("Missing product title.");
@@ -79,7 +86,7 @@ export async function action({ request }) {
     },
   });
 
-  return {
+  return reply({
     success: true,
     productId,
     message: "Comparison saved.",
@@ -88,5 +95,5 @@ export async function action({ request }) {
       competitorUrl: comparison.competitorUrl,
       updatedAt: comparison.updatedAt,
     },
-  };
+  });
 }

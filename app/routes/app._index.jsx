@@ -1,5 +1,5 @@
 /* eslint react/prop-types: off -- This JavaScript dashboard uses internal loader data and row props. */
-import { Link, useFetcher, useLoaderData, useLocation, useNavigation } from "react-router";
+import { Link, useLoaderData, useLocation, useNavigation } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { useEffect, useId, useState } from "react";
 
@@ -22,14 +22,15 @@ function formatMoney(value, currency) {
   }).format(number);
 }
 
-function ProductRow({ product, savedComparison, currency, hidden }) {
+function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
   const shopify = useAppBridge();
   const id = useId();
   const [checking, setChecking] = useState(false);
   const [quote, setQuote] = useState(null);
   const [checkError, setCheckError] = useState("");
   const [confirmedCurrency, setConfirmedCurrency] = useState(false);
-  const fetcher = useFetcher();
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveResult, setSaveResult] = useState(null);
   const [competitorPrice, setCompetitorPrice] = useState(
     savedComparison?.competitorPrice ?? "",
   );
@@ -42,12 +43,36 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
     setCompetitorUrl(savedComparison?.competitorUrl ?? "");
   }, [savedComparison?.competitorPrice, savedComparison?.competitorUrl]);
 
-  useEffect(() => {
-    if (fetcher.data?.success && fetcher.data?.comparison) {
-      setCompetitorPrice(fetcher.data.comparison.competitorPrice ?? "");
-      setCompetitorUrl(fetcher.data.comparison.competitorUrl ?? "");
+  async function saveComparison(event) {
+    event.preventDefault();
+    if (isSaving || checking) return;
+    const body = new FormData(event.currentTarget);
+    setIsSaving(true);
+    setSaveResult(null);
+    try {
+      const token = await shopify.idToken();
+      const response = await fetch("/app/save-comparison", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await response.json();
+      if (response.ok && data.success && data.comparison) {
+        setCompetitorPrice(data.comparison.competitorPrice);
+        setCompetitorUrl(data.comparison.competitorUrl);
+        setSaveResult(data);
+        onSaved(product.id, data.comparison);
+      } else {
+        setSaveResult({ success: false, error: data.error || "Could not save. Refresh the app and try again." });
+      }
+    } catch {
+      setSaveResult({ success: false, error: "Could not confirm the save. Refresh to check the saved comparison, then try again if needed." });
+    } finally {
+      setIsSaving(false);
     }
-  }, [fetcher.data]);
+  }
 
   async function checkPrice() {
     setChecking(true);
@@ -93,12 +118,11 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
     : null;
 
   const percentage = difference !== null && competitorNumber > 0 ? (difference / competitorNumber) * 100 : null;
-  const isSaving = fetcher.state !== "idle";
-  const saved = fetcher.data?.success === true &&
-    Number(competitorPrice) === Number(fetcher.data?.comparison?.competitorPrice) &&
-    competitorUrl === fetcher.data?.comparison?.competitorUrl;
-  const error = fetcher.data?.success === false ? fetcher.data.error : null;
-  const hasSavedComparison = Boolean(savedComparison || fetcher.data?.success);
+  const saved = saveResult?.success === true &&
+    Number(competitorPrice) === Number(saveResult?.comparison?.competitorPrice) &&
+    competitorUrl === saveResult?.comparison?.competitorUrl;
+  const error = saveResult?.success === false ? saveResult.error : null;
+  const hasSavedComparison = Boolean(savedComparison || saveResult?.success);
   let link = null;
   try {
     const url = new URL(competitorUrl.includes("://") ? competitorUrl : "https://" + competitorUrl);
@@ -115,7 +139,7 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
       <td style={styles.cell}>{formatMoney(product.price, currency)}</td>
 
       <td style={styles.cell}>
-        <fetcher.Form method="post" action="/app/save-comparison">
+        <form onSubmit={saveComparison}>
           <input type="hidden" name="productId" value={product.id} />
           <input type="hidden" name="productTitle" value={product.title} />
           <input type="hidden" name="shopifyPrice" value={product.price} />
@@ -132,6 +156,7 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
               value={competitorPrice}
               onChange={(event) => setCompetitorPrice(event.target.value)}
               style={styles.priceInput}
+              disabled={isSaving}
               required
             />
           </div>
@@ -154,7 +179,7 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
                 setCheckError("");
                 setConfirmedCurrency(false);
               }}
-              disabled={checking}
+              disabled={checking || isSaving}
               style={styles.urlInput}
             />
             <div style={styles.hint}>
@@ -183,7 +208,7 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
                   </label>
                 )}
                 <button type="button" style={styles.checkButton} onClick={useQuote}
-                  disabled={Boolean(quote.currency && quote.currency !== currency) || (!quote.currency && !confirmedCurrency)}>
+                  disabled={isSaving || Boolean(quote.currency && quote.currency !== currency) || (!quote.currency && !confirmedCurrency)}>
                   Use this price
                 </button>
               </div>
@@ -209,7 +234,7 @@ function ProductRow({ product, savedComparison, currency, hidden }) {
           {savedComparison?.updatedAt && !saved && (
             <div style={styles.lastSaved}>Saved comparison</div>
           )}
-        </fetcher.Form>
+        </form>
       </td>
 
       <td style={styles.cell}>
@@ -263,7 +288,11 @@ export default function Index() {
     params.set(direction, cursor);
     return location.pathname + "?" + params.toString();
   }
-  const savedCount = Object.keys(comparisons || {}).length;
+  const [justSaved, setJustSaved] = useState({});
+  const savedCount = products.filter((product) => comparisons?.[product.id] || justSaved[product.id]).length;
+  function recordSave(productId, comparison) {
+    setJustSaved((previous) => ({ ...previous, [productId]: comparison }));
+  }
   const [search, setSearch] = useState("");
   const visibleProducts = products.filter((product) => product.title.toLowerCase().includes(search.trim().toLowerCase()));
 
@@ -290,7 +319,7 @@ export default function Index() {
             {pageInfo?.hasNextPage && pageInfo.endCursor && <Link to={cataloguePage("after", pageInfo.endCursor)} style={styles.link}>Next 50</Link>}
             {navigation.state !== "idle" && <span role="status">Loading…</span>}
           </div>
-          <p style={{ color: "#6d7175", fontSize: 13 }}>Development preview: saving comparisons is still under investigation. Price checks do not save or change any Shopify prices.</p>
+          <p style={{ color: "#6d7175", fontSize: 13 }}>Development preview: live save testing is pending. Price checks do not save or change any Shopify prices.</p>
         </div>
         {products.length > 0 && visibleProducts.length === 0 && <div style={styles.empty}>No matching products on this page.</div>}
         {products.length === 0 ? (
@@ -314,7 +343,8 @@ export default function Index() {
                     product={product}
                     currency={currency}
                     hidden={!visibleProducts.includes(product)}
-                    savedComparison={comparisons?.[product.id] || null}
+                    savedComparison={justSaved[product.id] || comparisons?.[product.id] || null}
+                    onSaved={recordSave}
                   />
                 ))}
               </tbody>
