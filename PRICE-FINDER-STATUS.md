@@ -1,5 +1,5 @@
 # Shopify Price Finder — build status
-Updated 13 December 2026 (Australia/Melbourne)
+Updated 15 December 2026 (Australia/Melbourne)
 
 ## Testable development milestone
 - [x] Shopify embedded dashboard, live products and first-variant price (previous dev-store verification).
@@ -9,20 +9,24 @@ Updated 13 December 2026 (Australia/Melbourne)
 - [x] On-demand Check competitor price UI with quote preview, source, stock, sale information when known, manual use confirmation, currency mismatch protection.
 - [x] Authenticated JSON POST using an App Bridge ID token, separate from save route; does not change Shopify or database.
 - [x] Resource constraints: public HTTPS DNS names only, validated and pinned public IPv4 connection, independently checked redirects, 8s total outbound deadline, 2 MiB shared response budget, max 4 outbound requests, at most 3 simultaneous checks per process and 1 per shop. No new dependencies or paid services.
-- [x] Local Node unit tests (24): extractor parsers, mock transport bounds/security, and catalogue loader. Run npm test.
-- [ ] Full React Router build and live embedded development store acceptance test (not yet verified).
-- [ ] Existing Save comparison 400 Bad Request: intentionally deferred; no schema or save action changes.
+- [x] Live embedded store opened; merchant reported successful manual save and comparison remaining visible (15 Dec laptop session). App Bridge ID token now sent on save; schema unchanged. Restart persistence and shop isolation still need explicit acceptance.
+- [x] Previous GitHub CI #86 passed (26 unit tests, Prisma, type checking, lint and full build).
+- [x] Retailer HTTP 429 correctly distinguished from app busy; no fallback requests when rate-limited. Bounded per-process hostname cooldown, honoring Retry-After or waiting at least one minute by default; manual entry remains available. Obvious listing/collection URLs rejected before contacting the retailer.
+- [x] Local Node unit tests (32), including cooldown, link validation and existing extractor safety, plus catalogue loader. Run npm test.
+- [ ] Live automatic extraction acceptance against an accessible, equivalent individual product page in the same currency. Hema Maps collection URL returned HTTP 429 in the 15 Dec laptop test; the test store displayed USD. Do not try to circumvent retailer restrictions.
+- [ ] Confirm comparison remains saved after stopping/restarting the dev server; verify shop isolation.
 
 ## Dev-store acceptance checklist
 1. Pull current main and run npm test and npm run build. Start npm run dev (stop previous dev processes first).
 2. Confirm existing test product prices load. The dashboard shows product variant if applicable and shop currency.
-3. Paste a known public HTTPS retailer product link. Click Check competitor price. Verify price, product title, variant, stock and currency against the retailer itself. Click Use this price (verify unknown currency first); check dollar/percentage difference.
+3. Use a known public HTTPS link to an individual, equivalent product (not a collection) in the test store currency. Paste the link. Click Check competitor price. Verify price, product title, variant, stock and currency against the retailer itself. Click Use this price (verify unknown currency first); check dollar/percentage difference.
 4. Try a second link with no supported price, a different currency, and a private/non-HTTPS URL. No quote should be applied automatically.
 5. Check Previous/Next on a catalogue with more than 50 products. Manual search only filters the loaded page; changing pages discards unsaved inputs.
-6. Do not rely on Save comparison until the known 400 is fixed and persistence verified across reload/restart.
+6. Save a manual comparison, refresh, stop/restart the development server, and confirm the same comparison remains. Test per-shop isolation before release.
+7. Where a retailer limits automated checks, wait for its indicated cooldown; use manual entry or another permitted, equivalent product instead. Do not repeatedly retry a blocked retailer.
 
 ## Before paid launch
-- Diagnose and repair save request authentication, verify per-shop isolation and persist comparison after restart.
+- Verify repaired save request authentication, per-shop isolation and persistence across restart.
 - Implement variant-specific and multiple competitors with a migration and tests; no existing comparisons should be lost.
 - Add full-catalogue search, automatic product matches, monitoring and price/stock change history and alerts.
 - Confirm permissions, per-shop usage quotas/rate limits, abuse protections, network egress allow policy and privacy/deletion webhooks; security review before exposing arbitrary-URL checks to public merchants.

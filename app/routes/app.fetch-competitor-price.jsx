@@ -3,8 +3,8 @@ import { authenticate } from "../shopify.server";
 import { extractCompetitorPrice, PriceExtractionError } from "../competitor-price.server";
 
 // Not a router form: standard same-origin authenticated JSON POST from App Bridge.
-const reply = (data, status = 200) => Response.json(data, {
-  status, headers: { "Cache-Control": "no-store" },
+const reply = (data, status = 200, headers = {}) => Response.json(data, {
+  status, headers: { "Cache-Control": "no-store", ...headers },
 });
 // Bound simultaneous lookups across this small dev process.
 let active = 0;
@@ -20,7 +20,7 @@ export async function action({ request }) {
     return reply({ success: false, error: "Link is too long." }, 413);
   }
   if (active >= 3 || shops.has(session.shop)) {
-    return reply({ success: false, error: "Another price check is running. Try again shortly." }, 429);
+    return reply({ success: false, code: "CHECK_BUSY", error: "Another Price Finder check is running. Try again shortly.", retryAfterSeconds: 5 }, 429, { "Retry-After": "5" });
   }
   active++;
   shops.add(session.shop);
@@ -61,7 +61,13 @@ export async function action({ request }) {
     const result = await extractCompetitorPrice(body.url);
     return reply({ success: true, result });
   } catch (cause) {
-    if (cause instanceof PriceExtractionError) return reply({ success: false, code: cause.code, error: cause.message });
+    if (cause instanceof PriceExtractionError) {
+      if (cause.code === "RATE_LIMITED") {
+        const retryAfterSeconds = Math.max(1, Math.ceil((cause.retryAt - Date.now()) / 1000) || 60);
+        return reply({ success: false, code: cause.code, error: cause.message, retryAfterSeconds }, 429, { "Retry-After": String(retryAfterSeconds) });
+      }
+      return reply({ success: false, code: cause.code, error: cause.message });
+    }
     console.error("[price-check] Unexpected extraction error", cause?.name);
     return reply({ success: false, error: "Could not check that price. Enter it manually." }, 500);
   } finally {

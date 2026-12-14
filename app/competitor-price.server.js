@@ -12,7 +12,57 @@ export class PriceExtractionError extends Error {
   }
 }
 const error = (code, message) => new PriceExtractionError(code, message);
-const rateLimited = () => error("RATE_LIMITED", "Website is limiting automated checks (HTTP 429). Wait before retrying, or enter the verified price manually.");
+const DEFAULT_COOLDOWN_MS = 60_000;
+
+// Retry-After can be delta seconds or an HTTP date. Never retry before the
+// retailer's requested time; absent/invalid headers get a conservative minute.
+export function retryAtFromHeader(value, now = Date.now()) {
+  const header = typeof value === "string" ? value.trim() : "";
+  const seconds = /^\d+$/.test(header) ? Number(header) : NaN;
+  const timestamp = Number.isSafeInteger(seconds)
+    ? Math.min(8.64e15, now + seconds * 1000)
+    : /^[A-Za-z]{3},/.test(header) ? Date.parse(header) : NaN;
+  return Math.max(now + DEFAULT_COOLDOWN_MS, Number.isFinite(timestamp) ? timestamp : 0);
+}
+
+const rateLimited = (retryAt = Date.now() + DEFAULT_COOLDOWN_MS) => {
+  const failure = error("RATE_LIMITED", "The competitor website is limiting automated price checks (HTTP 429). Open its product page and enter the verified price manually, or wait before checking again.");
+  failure.retryAt = retryAt;
+  return failure;
+};
+
+// A bounded in-process cooldown across shops and product links on the same
+// hostname. Not a distributed production quota; cleared by a server restart.
+export function createHostCooldown({ now = Date.now, maxHosts = 512 } = {}) {
+  const entries = new Map();
+  const key = (host) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  function prune() {
+    for (const [host, until] of entries) {
+      if (until <= now()) entries.delete(host);
+    }
+  }
+  return {
+    check(host) {
+      prune();
+      const until = entries.get(key(host));
+      if (until) throw rateLimited(until);
+    },
+    record(host, until) {
+      prune();
+      const id = key(host);
+      if (!entries.has(id) && entries.size >= maxHosts) {
+        // Preserve longer cooldowns where possible; keep memory bounded.
+        let earliest = null;
+        for (const entry of entries) {
+          if (!earliest || entry[1] < earliest[1]) earliest = entry;
+        }
+        if (earliest) entries.delete(earliest[0]);
+      }
+      entries.set(id, Math.max(entries.get(id) || 0, until));
+    },
+  };
+}
+const hostCooldown = createHostCooldown();
 const TIME_LIMIT = 8000;
 const BYTE_LIMIT = 2 * 1024 * 1024;
 const MAX_REQUESTS = 4;
@@ -33,6 +83,18 @@ export function validateUrl(raw) {
     throw error("BLOCKED_HOST", "Only public HTTPS website names on the standard port are allowed.");
   }
   url.hash = "";
+  return url;
+}
+
+// Reject obvious listing/home URLs before any DNS or outbound request.
+// Do not require one platform's product path: many retailers use other URLs.
+export function requireProductLink(url) {
+  const path = url.pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/|$)/i, "") || "/";
+  if ((/^\/?$/.test(path) && !url.search) ||
+      (/^\/collections(?:\/|$)/i.test(path) && !/\/products\/[^/]+\/?$/i.test(path)) ||
+      /^\/(?:search|cart|checkout|account)(?:\/|$)/i.test(path)) {
+    throw error("PRODUCT_LINK_REQUIRED", "Use the direct link to one individual product, not a homepage, collection, search results or cart.");
+  }
   return url;
 }
 
@@ -115,7 +177,7 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
       }
       if (status === 429) {
         res.destroy();
-        finish(rateLimited());
+        finish(rateLimited(retryAtFromHeader(res.headers["retry-after"])));
         return;
       }
       if (status !== 200) {
@@ -158,15 +220,23 @@ async function safePage(raw, budget, deps) {
   let url = validateUrl(raw);
   for (let hop = 0; hop <= 2; hop++) {
     if (++budget.requests > MAX_REQUESTS) throw error("LIMIT", "Website required too many requests.");
+    const cooldown = deps.cooldown ?? hostCooldown;
+    cooldown.check(url.hostname);
     const ip = await resolveAddress(url.hostname, budget.deadline, deps.resolve);
-    const page = await (deps.requestPage ?? requestPage)(url, ip, budget);
+    let page;
+    try {
+      page = await (deps.requestPage ?? requestPage)(url, ip, budget);
+      if (page.status === 429) throw rateLimited(retryAtFromHeader(page.retryAfter));
+    } catch (cause) {
+      if (cause.code === "RATE_LIMITED") cooldown.record(url.hostname, cause.retryAt ?? Date.now() + DEFAULT_COOLDOWN_MS);
+      throw cause;
+    }
     remaining(budget.deadline);
     if (page.location && [301, 302, 303, 307, 308].includes(page.status)) {
       if (hop === 2) throw error("LIMIT", "Website redirected too many times.");
       url = validateUrl(new URL(page.location, url).href);
       continue;
     }
-    if (page.status === 429) throw rateLimited();
     if (page.status !== 200 || typeof page.text !== "string") throw error("HTTP_ERROR", "Website could not be read.");
     return { ...page, url: url.href };
   }
@@ -271,7 +341,7 @@ export function parseMeta(html, url) {
 }
 
 export async function extractCompetitorPrice(raw, deps = {}) {
-  const url = validateUrl(raw);
+  const url = requireProductLink(validateUrl(raw));
   const budget = { deadline: Date.now() + TIME_LIMIT, bytes: BYTE_LIMIT, requests: 0 };
   // Try a lightweight platform endpoint first. Only ordinary HTTP/parse failures
   // fall back; safety, size, timeout and ambiguity failures stop immediately.
@@ -292,7 +362,9 @@ export async function extractCompetitorPrice(raw, deps = {}) {
     }
   }
   const page = await safePage(url.href, budget, deps);
+  requireProductLink(new URL(page.url));
   const parsed = parseJsonLd(page.text, page.url) ?? parseMeta(page.text, page.url);
   if (!parsed) throw error("NO_PRICE_FOUND", "No reliable structured price found. Enter the price manually.");
   return parsed;
 }
+

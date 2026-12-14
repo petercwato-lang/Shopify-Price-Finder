@@ -2,7 +2,8 @@ import { Buffer } from "node:buffer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateUrl, publicIPv4, pinnedLookup, parsePrice, availabilityFrom,
-  parseShopifyJson, parseWooJson, parseJsonLd, parseMeta, extractCompetitorPrice } from "../app/competitor-price.server.js";
+  parseShopifyJson, parseWooJson, parseJsonLd, parseMeta, extractCompetitorPrice,
+  createHostCooldown, retryAtFromHeader } from "../app/competitor-price.server.js";
 
 const url = "https://retailer.example/products/chair";
 const resolver = async () => [{ address: "93.184.215.14", family: 4 }];
@@ -141,7 +142,7 @@ test("real transport timeout closes the request",async()=>{
 
 test("HTTP 429 stops all fallback requests", async () => {
   let calls = 0;
-  await assert.rejects(() => extractCompetitorPrice(url, {resolve: resolver, requestPage: async () => {
+  await assert.rejects(() => extractCompetitorPrice(url, {resolve: resolver, cooldown: createHostCooldown(), requestPage: async () => {
     calls++;
     return {status: 429};
   }}), {code: "RATE_LIMITED"});
@@ -163,4 +164,85 @@ test("HTTP 429 is classified separately by the transport", async () => {
     return req;
   };
   await assert.rejects(() => requestPage(new URL(url), "93.184.215.14", {deadline: Date.now()+1000, bytes: 100}, fakeRequest), {code: "RATE_LIMITED"});
+});
+
+
+test("known listing links fail without DNS or a retailer request", async () => {
+  for (const link of ["https://retailer.example/", "https://retailer.example/collections/australia",
+    "https://retailer.example/en-au/collections/all/tents", "https://retailer.example/search?q=chair"]) {
+    await assert.rejects(() => extractCompetitorPrice(link, {
+      resolve: async () => assert.fail("must not look up a listing"),
+      requestPage: async () => assert.fail("must not request a listing"),
+    }), {code: "PRODUCT_LINK_REQUIRED"});
+  }
+});
+
+test("a direct product within a Shopify collection and query-based product links remain accepted", async () => {
+  for (const link of ["https://retailer.example/collections/chairs/products/chair",
+    "https://retailer.example/?product=123"]) {
+    const quote = await extractCompetitorPrice(link, {
+      resolve: resolver, cooldown: createHostCooldown(),
+      requestPage: async (u) => u.pathname.endsWith(".js")
+        ? {status: 404} : {status: 200, text: html(data(offer))},
+    });
+    assert.equal(quote.price, 89.95);
+  }
+});
+
+test("redirect to a collection does not extract a product price", async () => {
+  await assert.rejects(() => extractCompetitorPrice("https://retailer.example/item", {
+    resolve: resolver, cooldown: createHostCooldown(), requestPage: async (u) =>
+      u.pathname === "/item" ? {status: 302, location: "/collections/chairs"} : {status: 200, text: html(data(offer))},
+  }), {code: "PRODUCT_LINK_REQUIRED"});
+});
+
+test("Retry-After seconds and HTTP dates are honored, with one-minute minimum", () => {
+  const now = Date.parse("2026-12-15T00:00:00Z");
+  assert.equal(retryAtFromHeader("120", now), now + 120000);
+  assert.equal(retryAtFromHeader("Tue, 15 Dec 2026 00:05:00 GMT", now), now + 300000);
+  for (const value of [undefined, "", "bad", "0", "-12", "1", "1.5", "Tue, 15 Dec 2026 00:00:01 GMT"]) {
+    assert.equal(retryAtFromHeader(value, now), now + 60000);
+  }
+});
+
+test("429 puts a retailer hostname on cooldown, suppressing further checks without DNS", async () => {
+  let now = Date.now();
+  let dnsCalls = 0;
+  let requests = 0;
+  const cooldown = createHostCooldown({now: () => now});
+  const deps = {
+    cooldown,
+    resolve: async () => { dnsCalls++; return resolver(); },
+    requestPage: async () => {
+      requests++;
+      return requests === 1 ? {status: 429, retryAfter: "120"} : {status: 200, text: html(data(offer))};
+    },
+  };
+  let retryAt;
+  await assert.rejects(() => extractCompetitorPrice(url, deps), (e) => {
+    assert.equal(e.code, "RATE_LIMITED");
+    assert.ok(e.retryAt >= now + 120000);
+    retryAt = e.retryAt;
+    return true;
+  });
+  await assert.rejects(() => extractCompetitorPrice("https://www.retailer.example/products/other-chair", deps),
+    (e) => e.code === "RATE_LIMITED" && e.retryAt === retryAt);
+  assert.equal(dnsCalls, 1);
+  assert.equal(requests, 1);
+  assert.equal((await extractCompetitorPrice("https://another.example/item", deps)).price, 89.95);
+  now = retryAt + 1;
+  assert.equal((await extractCompetitorPrice("https://retailer.example/item", deps)).price, 89.95);
+  assert.equal(requests, 3);
+});
+
+test("cooldown is bounded and does not shorten existing retailer wait", () => {
+  const cooldown = createHostCooldown({now: () => 100, maxHosts: 2});
+  cooldown.record("a.example", 500);
+  cooldown.record("a.example", 300);
+  assert.throws(() => cooldown.check("a.example"), (e) => e.retryAt === 500);
+  cooldown.record("b.example", 1000);
+  cooldown.record("c.example", 1500);
+  assert.doesNotThrow(() => cooldown.check("a.example"));
+  assert.throws(() => cooldown.check("b.example"), {code: "RATE_LIMITED"});
+  assert.throws(() => cooldown.check("c.example"), {code: "RATE_LIMITED"});
 });

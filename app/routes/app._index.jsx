@@ -22,6 +22,14 @@ function formatMoney(value, currency) {
   }).format(number);
 }
 
+function retryHint(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return " Wait at least " + Math.ceil(seconds) + " seconds.";
+  if (seconds < 3600) return " Wait at least " + Math.ceil(seconds / 60) + " minute(s).";
+  if (seconds < 86400) return " Wait at least " + Math.ceil(seconds / 3600) + " hour(s).";
+  return " Wait at least " + Math.ceil(seconds / 86400) + " day(s).";
+}
+
 function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
   const shopify = useAppBridge();
   const id = useId();
@@ -75,6 +83,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
   }
 
   async function checkPrice() {
+    if (checking || isSaving) return;
     setChecking(true);
     setQuote(null);
     setCheckError("");
@@ -88,9 +97,12 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
         signal: AbortSignal.timeout(15000),
         redirect: "error",
       });
-      const data = await response.json();
-      if (!response.ok || !data.success || !data.result) {
-        setCheckError(data.error || "Price check failed. Enter the price manually.");
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.success || !data.result) {
+        const message = data?.error || (response.status === 429
+          ? "Price check temporarily limited. Wait before trying again, or enter the verified price manually."
+          : "Price check failed. Enter the price manually.");
+        setCheckError(message + retryHint(data?.retryAfterSeconds));
       } else {
         setQuote(data.result);
       }
@@ -183,7 +195,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
               style={styles.urlInput}
             />
             <div style={styles.hint}>
-              You can paste the full link or just competitor.com/product.
+              Paste the direct link to the same individual product and variant, not a collection. Verify the currency matches {currency}.
             </div>
           </div>
 
@@ -319,7 +331,7 @@ export default function Index() {
             {pageInfo?.hasNextPage && pageInfo.endCursor && <Link to={cataloguePage("after", pageInfo.endCursor)} style={styles.link}>Next 50</Link>}
             {navigation.state !== "idle" && <span role="status">Loading…</span>}
           </div>
-          <p style={{ color: "#6d7175", fontSize: 13 }}>Development preview: live save testing is pending. Price checks do not save or change any Shopify prices.</p>
+          <p style={{ color: "#6d7175", fontSize: 13 }}>Development preview: price checks never save comparisons or change Shopify prices. Retailer limits are respected; manual entry is always available.</p>
         </div>
         {products.length > 0 && visibleProducts.length === 0 && <div style={styles.empty}>No matching products on this page.</div>}
         {products.length === 0 ? (
