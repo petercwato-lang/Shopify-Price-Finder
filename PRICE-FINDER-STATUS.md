@@ -50,6 +50,13 @@ Updated 16 December 2026 (Australia/Melbourne)
 6. Save a manual comparison, refresh, stop/restart the development server, and confirm the same comparison remains. Test per-shop isolation before release.
 7. Where a retailer limits automated checks, wait for its indicated cooldown; use manual entry or another permitted, equivalent product instead. Do not repeatedly retry a blocked retailer.
 
+## Public-release preparation (16 December 2026)
+- Peter verified his developer identity in the Shopify Dev Dashboard. Identity verification is not app review approval. Distribution remains unconfirmed; no paid registration, production release, subscription charges or live-store changes authorised by this step.
+- Add all three mandatory Shopify privacy webhook topics to the tracked configuration; Shopify SDK authenticates incoming requests, no customer/order records are accessed, and shop redaction deletes only that shop's saved comparisons and sessions and discards its temporary price snapshots. Repeat delivery is safe. Test with a temporary database; never use live merchant data for destructive tests.
+- Narrow tracked app configuration to read_products (catalogue reads only, comparisons saved in the app database). Local laptop config is gitignored and not changed by this commit. Existing test preview permissions may still show write_products until explicitly reconfigured. The tracked config contains template URLs/definitions; check production registration and hosting before deploying.
+- Remove template navigation link before app review; no change to the existing price comparison dashboard in this release-preparation patch.
+- Still needed: production HTTPS app host and durable isolated database, real registered webhook delivery/security test, approved data-source onboarding and terms, access/usage quotas and billing, privacy/support/listing assets, final public review/approval. No new services or charges without Peter's approval.
+
 ## Before paid launch
 - Verify repaired save request authentication, per-shop isolation and persistence across restart.
 - Implement variant-specific and multiple competitors with a migration and tests; no existing comparisons should be lost.
@@ -62,4 +69,3 @@ Updated 16 December 2026 (Australia/Melbourne)
 ## Ownership
 Larry: GitHub integration, review, app/test fixes. Frank: independent extraction and matching research. Peter: product priorities, development-store acceptance and launch approval.
 Source proposal: Frank, Competitor price extractor proposal for Larry.zip (7 December 2026). Reworked transport, parser, tests and UI integration; do not merge the raw proposal.
-
