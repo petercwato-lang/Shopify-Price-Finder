@@ -81,8 +81,8 @@ Source proposal: Frank, Competitor price extractor proposal for Larry.zip (7 Dec
 | Check | Evidence/status |
 | --- | --- |
 | Public distribution, limited visibility initial pilot | Recommended; register separate production app and submit for review. Identity verification complete, distribution not selected. |
-| Installation, auth, uninstall and reinstall on a second test store | Pending real second-store test. Do not uninstall original HP pilot. |
-| Store isolation | Synthetic database tested, real second-store flow pending. |
+| Installation, auth, uninstall and reinstall on a second test store | PASS — HP Test 2 installed, authorised, uninstalled and reinstalled; catalogue and saved row returned; update and refresh succeeded after reinstall. Original HP pilot not uninstalled. |
+| Store isolation | PASS in local dev: synthetic database tests plus real two-store saved-comparison isolation. Production multi-tenant hosting/credentials/webhook isolation remains open. |
 | Secrets server-side | Server session and receipt secret only; never disclose tokens; verify production logs. |
 | Distinguish own-store API from competitors | Patch labels Wato own-store reference separately; independent retailer permission still needed. |
 | Same variant, pack, pricing, currency; shipping excluded | Merchant verification + live first-variant and currency validation; automatic equivalence not claimed; physical variant checks pending. |
@@ -99,4 +99,10 @@ Source proposal: Frank, Competitor price extractor proposal for Larry.zip (7 Dec
 ## Original HP acceptance — PASS (16 December 2026)
 - Peter backed up the local SQLite database before pulling 1b5bacc and restarting the local preview. The existing Biker Swag comparison and URL survived the additive migration. Legacy evidence was correctly labelled unavailable until reverified.
 - Authorised own-store reference Biker Swag: AUD 319.30, same price (AUD 0.00 difference), compared variant Default Title; retrieved 17:42:59 AEDT and saved 17:43:22 AEDT. Screenshot after page refresh and again after stopping/restarting dev server shows the same price, source, variant, original retrieval and saved timestamps. Saved quote is explicitly historical, not claimed as a current independent competitor price. No further request needed.
-- Original HP migration/retrieval/save/persistence gate closes. Real second-store install/isolation/uninstall/reinstall, independent permitted retailer checks, production security/hosting and Shopify review remain open. No live-store changes or charges.
+- Original HP migration/retrieval/save/persistence gate closes. Real second-store install/isolation/uninstall/reinstall subsequently passed below; independent permitted retailer checks, production security/hosting and Shopify review remain open. No live-store changes or charges.
+
+## Second HP dev-store acceptance — PASS (16 December 2026)
+- Original app/development organization 234092316; created Price Finder Test 2 (`price-finder-test-2.myshopify.com`) as a Dev store, not a paid plan. A similarly named other organization/Dev store could not be resolved by the CLI; no app changes made there.
+- Peter confirmed the actual embedded app opened on Test 2: 17 products, zero saved comparisons. Simulated manual comparison AUD/currency-independent test value 12.34 (no competitor URL) saved and survived refresh. Switching the dev preview to the original test store, Peter confirmed the Biker Swag 319.30 comparison remained and the new 12.34 comparison was absent. This verifies visible local database comparison isolation in both directions; it does not establish production credential or cache isolation.
+- Uninstalled Price Finder from Test 2 only via Shopify Settings > Apps; restarted the dev preview for Test 2, reinstalled/authorised, 17 products and one saved comparison returned. Peter updated the test value to 15.67 and confirmed it persisted after refresh. Original test store was not uninstalled.
+- Retention of a saved row on immediate reinstall is observed, not evidence of a successful privacy webhook. Localhost CLI preview cannot establish live registered webhook delivery; verify uninstall/session handling, mandatory privacy topics, HMAC, tenant-scoped redaction and durable production storage using a publicly reachable test environment before release. No live merchant data was modified and no paid plan was activated as part of this test. Independent retailer automated-check permission and commercial release gates still open.
