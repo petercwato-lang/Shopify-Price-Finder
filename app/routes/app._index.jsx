@@ -209,6 +209,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
               <div style={styles.quote} role="status">
                 <strong>{quote.currency ? formatMoney(quote.price, quote.currency) : String(quote.price) + " (currency unknown)"}</strong>
                 <div>{quote.title || "Product price"} · {quote.source}</div>
+                <div>{quote.cached ? "Cached price (not a new check)" : "Retrieved price"} · Checked {new Date(quote.fetchedAt).toLocaleString("en-AU")}</div>
                 <div>Stock: {quote.availability.replaceAll("_", " ")}</div>
                 {quote.compareAtPrice !== null && <div>Regular price: {quote.currency ? formatMoney(quote.compareAtPrice, quote.currency) : quote.compareAtPrice}</div>}
                 <div>Check the exact product, variant, stock and currency before using this price.</div>
@@ -470,4 +471,3 @@ const styles = {
   link: { color: "#2c6ecb", fontWeight: 600, textDecoration: "none" },
   empty: { padding: "40px", textAlign: "center", color: "#6d7175" },
 };
-
