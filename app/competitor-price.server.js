@@ -25,9 +25,10 @@ export function retryAtFromHeader(value, now = Date.now()) {
   return Math.max(now + DEFAULT_COOLDOWN_MS, Number.isFinite(timestamp) ? timestamp : 0);
 }
 
-const rateLimited = (retryAt = Date.now() + DEFAULT_COOLDOWN_MS) => {
+const rateLimited = (retryAt = Date.now() + DEFAULT_COOLDOWN_MS, retryAfterProvided = false) => {
   const failure = error("RATE_LIMITED", "The competitor website is limiting automated price checks (HTTP 429). Open its product page and enter the verified price manually, or wait before checking again.");
   failure.retryAt = retryAt;
+  failure.retryAfterProvided = retryAfterProvided;
   return failure;
 };
 
@@ -177,7 +178,7 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
       }
       if (status === 429) {
         res.destroy();
-        finish(rateLimited(retryAtFromHeader(res.headers["retry-after"])));
+        finish(rateLimited(retryAtFromHeader(res.headers["retry-after"]), typeof res.headers["retry-after"] === "string"));
         return;
       }
       if (status !== 200) {
@@ -216,7 +217,7 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
   });
 }
 
-async function safePage(raw, budget, deps) {
+async function safePage(raw, budget, deps, stage) {
   let url = validateUrl(raw);
   for (let hop = 0; hop <= 2; hop++) {
     if (++budget.requests > MAX_REQUESTS) throw error("LIMIT", "Website required too many requests.");
@@ -226,9 +227,24 @@ async function safePage(raw, budget, deps) {
     let page;
     try {
       page = await (deps.requestPage ?? requestPage)(url, ip, budget);
-      if (page.status === 429) throw rateLimited(retryAtFromHeader(page.retryAfter));
+      if (page.status === 429) throw rateLimited(retryAtFromHeader(page.retryAfter), typeof page.retryAfter === "string");
     } catch (cause) {
-      if (cause.code === "RATE_LIMITED") cooldown.record(url.hostname, cause.retryAt ?? Date.now() + DEFAULT_COOLDOWN_MS);
+      if (cause.code === "RATE_LIMITED") {
+        const until = cause.retryAt ?? Date.now() + DEFAULT_COOLDOWN_MS;
+        cooldown.record(url.hostname, until);
+        // Actual upstream 429 only; cooldown checks above never make or log another request.
+        // Do not log URL paths, query strings, cookies, headers, tokens or merchant IDs.
+        const diagnostic = {
+          event: "upstream_rate_limited", at: new Date().toISOString(),
+          host: url.hostname, stage, status: 429,
+          retryAfterProvided: Boolean(cause.retryAfterProvided),
+          retryAfterSeconds: Math.max(1, Math.ceil((until - Date.now()) / 1000)),
+        };
+        try {
+          if (deps.onRateLimit) deps.onRateLimit(diagnostic);
+          else console.warn("[price-check]", JSON.stringify(diagnostic));
+        } catch { /* Diagnostics must not override the original failure. */ }
+      }
       throw cause;
     }
     remaining(budget.deadline);
@@ -351,7 +367,7 @@ export async function extractCompetitorPrice(raw, deps = {}) {
     try {
       const api = new URL(shop ? shop[1] + shop[2] + ".js" : "/wp-json/wc/store/v1/products", url.origin);
       if (woo) api.searchParams.set("slug", woo[1]);
-      const page = await safePage(api.href, budget, deps);
+      const page = await safePage(api.href, budget, deps, shop ? "shopify_product_json" : "woocommerce_store_api");
       const final = new URL(page.url);
       if (final.pathname === api.pathname && (!woo || final.searchParams.get("slug") === woo[1])) {
         const parsed = shop ? parseShopifyJson(page.text, url.href) : parseWooJson(page.text, url.href, woo[1]);
@@ -361,10 +377,9 @@ export async function extractCompetitorPrice(raw, deps = {}) {
       if (!(cause instanceof SyntaxError) && !["HTTP_ERROR", "UNSUPPORTED_CONTENT"].includes(cause.code)) throw cause;
     }
   }
-  const page = await safePage(url.href, budget, deps);
+  const page = await safePage(url.href, budget, deps, "product_html");
   requireProductLink(new URL(page.url));
   const parsed = parseJsonLd(page.text, page.url) ?? parseMeta(page.text, page.url);
   if (!parsed) throw error("NO_PRICE_FOUND", "No reliable structured price found. Enter the price manually.");
   return parsed;
 }
-

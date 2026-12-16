@@ -20,6 +20,14 @@ Updated 16 December 2026 (Australia/Melbourne)
 - [x] Actual embedded dashboard recovered a previously saved comparison after today's dev-server startup. Peter manually saved the Biker Swag comparison at 310 AUD (319.30 shop price; 9.30 / 3% dearer) with the genuine partner URL and confirmed it persisted after a browser refresh (16 Dec). This verifies live authenticated saving and reload; actual stop/restart persistence of the newly saved Biker Swag remains an explicit final acceptance step. Automated fresh-process SQLite persistence and two-shop isolation already passed.
 - [ ] Re-open the newly saved Biker Swag after an intentional dev-server restart and independently verify production per-shop isolation.
 
+## HTTP 429 request-reduction patch
+- 30-minute bounded in-process snapshot cache (256 successful quotes, exact normalized URL including variant/market, authenticated shop scope). The preview explicitly labels cached prices and shows original check time. No stale price is silently marked live.
+- Shared per-input-host pacing: a single active check, with at least 5 seconds between completed checks and the next check; no waiting queue, repeated retry or additional HTTP request is triggered. Existing HTTP 429 cooldown and Retry-After protections still apply to actual upstream requests and redirects.
+- Logs actual upstream 429s only: UTC timestamp, public destination hostname, endpoint category, HTTP status, whether Retry-After was present and the effective wait in seconds. No paths, queries, token, IP address, merchant ID, cookies or raw headers in diagnostic logs.
+- Preserve the original transparent user agent. No proxy rotation, browser impersonation, fallback after 429, background polling, dependencies, paid services, or database changes.
+- 41 local unit/regression tests pass (previous 32 + 9). Full CI verification and one embedded check against a permitted product still required. This reduces repeat load; it cannot guarantee a retailer will accept automated requests or resolve the unexplained laptop-specific 429.
+- Next HP session: stop the current dev process, pull the tested patch, start npm run dev:local, and test only one permitted product link after any retailer cooldown. If limited, inspect the PowerShell [price-check] diagnostic, do not attempt to bypass the restriction, and use manual entry.
+
 ## Dev-store acceptance checklist
 1. Pull current main and run npm test and npm run build. Start npm run dev (stop previous dev processes first).
 2. Confirm existing test product prices load. The dashboard shows product variant if applicable and shop currency.

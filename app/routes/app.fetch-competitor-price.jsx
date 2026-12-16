@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { authenticate } from "../shopify.server";
-import { extractCompetitorPrice, PriceExtractionError } from "../competitor-price.server";
+import { PriceExtractionError } from "../competitor-price.server";
+import { checkCompetitorPrice } from "../price-check.service.server";
 
 // Not a router form: standard same-origin authenticated JSON POST from App Bridge.
 const reply = (data, status = 200, headers = {}) => Response.json(data, {
@@ -58,11 +59,11 @@ export async function action({ request }) {
     try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { return reply({ success: false, error: "Invalid request." }, 400); }
     if (typeof body?.url !== "string") return reply({ success: false, error: "Enter a competitor product link." }, 400);
-    const result = await extractCompetitorPrice(body.url);
+    const result = await checkCompetitorPrice(session.shop, body.url);
     return reply({ success: true, result });
   } catch (cause) {
     if (cause instanceof PriceExtractionError) {
-      if (cause.code === "RATE_LIMITED") {
+      if (cause.code === "RATE_LIMITED" || cause.code === "CHECK_PACED") {
         const retryAfterSeconds = Math.max(1, Math.ceil((cause.retryAt - Date.now()) / 1000) || 60);
         return reply({ success: false, code: cause.code, error: cause.message, retryAfterSeconds }, 429, { "Retry-After": String(retryAfterSeconds) });
       }
