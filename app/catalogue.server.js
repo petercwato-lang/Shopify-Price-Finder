@@ -1,3 +1,4 @@
+import { comparisonSelect, comparisonView } from "./comparison-evidence.js";
 // Load a bounded page of Shopify products and their shop-scoped saved comparisons.
 export async function loadCataloguePage({ admin, db, shop, url }) {
   const params = new URL(url).searchParams;
@@ -41,23 +42,20 @@ export async function loadCataloguePage({ admin, db, shop, url }) {
         id: product.id,
         title: product.title,
         variantTitle: firstVariant?.title ?? null,
+        variantId: firstVariant?.id ?? null,
         price: firstVariant?.price != null && Number.isFinite(Number(firstVariant.price)) ? Number(firstVariant.price) : null,
       };
     }) || [];
 
   const savedComparisons = await db.priceComparison.findMany({
     where: { shop, productId: { in: products.map((product) => product.id) } },
-    select: { productId: true, competitorPrice: true, competitorUrl: true, updatedAt: true },
+    select: comparisonSelect,
   });
 
   const comparisons = {};
   for (const comparison of savedComparisons) {
-    comparisons[comparison.productId] = {
-      competitorPrice: comparison.competitorPrice,
-      competitorUrl: comparison.competitorUrl,
-      updatedAt: comparison.updatedAt,
-    };
+    comparisons[comparison.productId] = comparisonView(comparison);
   }
 
-  return { products, comparisons, currency, pageInfo };
+  return { products, comparisons, currency, pageInfo, loadedAt: new Date().toISOString() };
 }

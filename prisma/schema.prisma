@@ -41,6 +41,13 @@ model PriceComparison {
   shopifyPrice    Float
   competitorPrice Float
   competitorUrl   String   @map("competitorurl")
+  competitorSource            String?
+  competitorCheckedAt         DateTime?
+  competitorCached            Boolean?
+  competitorCurrency          String?
+  competitorCurrencyConfirmed Boolean?
+  competitorVariantTitle      String?
+  shopifyVariantId             String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

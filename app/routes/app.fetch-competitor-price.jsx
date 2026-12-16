@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { authenticate } from "../shopify.server";
 import { PriceExtractionError } from "../competitor-price.server";
 import { checkCompetitorPrice } from "../price-check.service.server";
+import { signQuoteReceipt, validComparisonTarget } from "../quote-receipt.server";
 
 // Not a router form: standard same-origin authenticated JSON POST from App Bridge.
 const reply = (data, status = 200, headers = {}) => Response.json(data, {
@@ -59,8 +60,11 @@ export async function action({ request }) {
     try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { return reply({ success: false, error: "Invalid request." }, 400); }
     if (typeof body?.url !== "string") return reply({ success: false, error: "Enter a competitor product link." }, 400);
+    if (!validComparisonTarget(body.productId, body.variantId)) return reply({ success: false, error: "Refresh the app and choose a product variant." }, 400);
     const result = await checkCompetitorPrice(session.shop, body.url);
-    return reply({ success: true, result });
+    // eslint-disable-next-line no-undef
+    const receipt = signQuoteReceipt({ secret: process.env.SHOPIFY_API_SECRET, shop: session.shop, productId: body.productId, variantId: body.variantId, quote: result });
+    return reply({ success: true, result: { ...result, receipt } });
   } catch (cause) {
     if (cause instanceof PriceExtractionError) {
       if (cause.code === "RATE_LIMITED" || cause.code === "CHECK_PACED") {

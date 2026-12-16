@@ -57,10 +57,12 @@ export function findAuthorisedSource(tenant, url, env = process.env) {
   return authorisedSources(tenant, env).find(row => host === row.retailer || host === row.shopDomain) ?? null;
 }
 
+const isOwnStoreReference = (source) => source.tenant === source.shopDomain || source === pilot;
+
 export function publicAuthorisedSources(tenant) {
   try {
-    return authorisedSources(tenant).map(({ retailer, shopDomain, country, currency }) =>
-      ({ hosts: [retailer, shopDomain], country, currency }));
+    return authorisedSources(tenant).map(row =>
+      ({ hosts: [row.retailer, row.shopDomain], country: row.country, currency: row.currency, ownStore: isOwnStoreReference(row) }));
   } catch (cause) {
     if (cause instanceof PriceExtractionError && cause.code === "SOURCE_CONFIG_INVALID") return [];
     throw cause;
@@ -113,7 +115,7 @@ export function parseStorefrontQuote(data, url, source, handle, variantId) {
       variant.availableForSale === true && variant.currentlyNotInStock === false ? "in_stock" : "unknown",
     title: typeof product.title === "string" ? product.title.slice(0, 300) : null,
     variantTitle: typeof variant.title === "string" ? variant.title.slice(0, 160) : null,
-    source: "Authorised Shopify Storefront API (" + source.country + ")",
+    source: "Authorised Shopify Storefront API (" + source.country + ")" + (isOwnStoreReference(source) ? " · Own-store reference" : " · Authorised retailer"),
     url: url.href, fetchedAt: new Date().toISOString(),
   };
 }

@@ -10,23 +10,27 @@ import { cpSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { signQuoteReceipt } from "../app/quote-receipt.server.js";
 import { saveComparison } from "../app/save-comparison.server.js";
 import { loadCataloguePage } from "../app/catalogue.server.js";
 
 const shopA = "price-finder-test-a.myshopify.com";
 const shopB = "price-finder-test-b.myshopify.com";
 const productId = "gid://shopify/Product/123";
+const variantId = "gid://shopify/ProductVariant/123";
+const quoteSecret = "synthetic-quote-secret-ci";
 const values = {
-  productId, productTitle: "Fictional test chair", shopifyPrice: "99",
+  productId, variantId, currency: "AUD", matchConfirmed: "yes", productTitle: "Fictional test chair", shopifyPrice: "99",
   competitorPrice: "89.95", competitorUrl: "https://competitor.example/products/chair",
 };
 const mockAuth = { admin: async (request) => {
   const token = request.headers.get("authorization");
-  if (token === "Bearer test-a") return {session: {shop: shopA}};
-  if (token === "Bearer test-b") return {session: {shop: shopB}};
+  if (token === "Bearer test-a") return {session: {shop: shopA}, admin: mockAdmin};
+  if (token === "Bearer test-b") return {session: {shop: shopB}, admin: mockAdmin};
   throw new Response("Unauthorized", {status: 401});
 }};
-const mockAdmin = {graphql: async () => Response.json({data: {
+const mockAdmin = {graphql: async (_query, opts) => Response.json({data: {
+  product: opts?.variables?.id === productId ? {id: productId, title: values.productTitle, variants: {nodes: [{id: variantId, price: "99"}]}} : null,
   shop: {currencyCode: "AUD"}, products: {
     nodes: [{id: productId, title: values.productTitle, variants: {nodes: [
       {id: "gid://shopify/ProductVariant/123", title: "Default Title", price: "99"},
@@ -38,7 +42,7 @@ const mockAdmin = {graphql: async () => Response.json({data: {
 const run = async (db, token, fields = {}, method = "POST") => {
   const body = new FormData();
   for (const [key, value] of Object.entries({...values, ...fields})) body.set(key, value);
-  return saveComparison({db, authenticate: mockAuth, request: new Request("https://app.example/app/save-comparison", {
+  return saveComparison({db, authenticate: mockAuth, quoteSecret, request: new Request("https://app.example/app/save-comparison", {
     method, headers: {authorization: "Bearer " + token}, ...(method === "POST" ? {body} : {}),
   })});
 };
@@ -53,6 +57,11 @@ if (process.argv[2] === "--read-back") {
     assert.equal(a.comparisons[productId].competitorPrice, 87.25);
     assert.equal(b.comparisons[productId].competitorPrice, 75);
     assert.equal(a.comparisons[productId].competitorUrl, "https://competitor.example/products/chair");
+    assert.equal(a.comparisons[productId].competitorSource, "Shopify product JSON");
+    assert.equal(a.comparisons[productId].competitorCached, true);
+    assert.ok(a.comparisons[productId].competitorCheckedAt);
+    assert.equal(b.comparisons[productId].competitorSource, "manual");
+    assert.equal(b.comparisons[productId].competitorCheckedAt, null);
     assert.equal(await db.priceComparison.count(), 2);
     console.log("PASS: fresh-process database persistence and authenticated shop isolation.");
   } finally { await db.$disconnect(); }
@@ -63,13 +72,27 @@ if (process.argv[2] === "--read-back") {
   let db;
   try {
     copyFileSync("prisma/schema.prisma", schema);
-    cpSync("prisma/migrations", join(dir, "migrations"), {recursive: true});
-    const migration = spawnSync(process.execPath, [
+    const newMigration = "20261216160000_add_comparison_provenance";
+    cpSync("prisma/migrations", join(dir, "migrations"), {recursive: true, filter: source => !source.includes(newMigration)});
+    const migrate = () => spawnSync(process.execPath, [
       resolve("node_modules/prisma/build/index.js"), "migrate", "deploy", "--schema", schema,
     ], {stdio: "inherit"});
-    assert.equal(migration.status, 0, "Test DB migrations failed");
-
+    assert.equal(migrate().status, 0, "Old DB migrations failed");
     db = new PrismaClient({datasourceUrl: dbUrl});
+    await db.$executeRaw`INSERT INTO PriceComparison
+      (shop, productId, productTitle, shopifyPrice, competitorPrice, competitorurl, updatedAt)
+      VALUES (${shopA}, ${productId}, 'Legacy chair', 99, 310, 'https://retailer.example/products/chair', CURRENT_TIMESTAMP)`;
+    await db.$disconnect();
+    db = null;
+    cpSync(join("prisma/migrations", newMigration), join(dir, "migrations", newMigration), {recursive: true});
+    assert.equal(migrate().status, 0, "Additive evidence migration failed");
+    db = new PrismaClient({datasourceUrl: dbUrl});
+    const legacy = await db.priceComparison.findUnique({where: {shop_productId: {shop: shopA, productId}}});
+    assert.equal(legacy.competitorPrice, 310);
+    assert.equal(legacy.competitorSource, null);
+    assert.equal(legacy.competitorCheckedAt, null);
+    await db.priceComparison.deleteMany({where: {shop: shopA}});
+    console.log("PASS: additive migration retains legacy price and never invents source evidence.");
     await assert.rejects(() => run(db, "invalid"), (error) => error.status === 401);
     for (const fields of [
       {shopifyPrice: ""}, {shopifyPrice: "  "}, {competitorPrice: "  "},
@@ -82,8 +105,15 @@ if (process.argv[2] === "--read-back") {
     const saved = await run(db, "test-a");
     assert.equal(saved.status, 200);
     assert.equal((await saved.json()).comparison.competitorPrice, 89.95);
-    const updated = await run(db, "test-a", {competitorPrice: "87.25"});
+    const quote = {price: 87.25, url: values.competitorUrl, currency: "AUD", source: "Shopify product JSON",
+      fetchedAt: new Date().toISOString(), cached: true};
+    const quoteReceipt = signQuoteReceipt({secret: quoteSecret, shop: shopA, productId, variantId, quote});
+    assert.equal((await run(db, "test-b", {competitorPrice: "87.25", quoteReceipt})).status, 400);
+    assert.equal((await run(db, "test-a", {competitorPrice: "87.25", quoteReceipt, matchConfirmed: "no"})).status, 400);
+    assert.equal((await run(db, "test-a", {competitorPrice: "87.25", quoteReceipt, shopifyPrice: "999"})).status, 409);
+    const updated = await run(db, "test-a", {competitorPrice: "87.25", quoteReceipt});
     assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).comparison.competitorSource, "Shopify product JSON");
     const other = await run(db, "test-b", {competitorPrice: "75", shop: shopA});
     assert.equal(other.status, 200);
     assert.equal(await db.priceComparison.count(), 2);
