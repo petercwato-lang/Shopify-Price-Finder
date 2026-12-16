@@ -1,0 +1,36 @@
+name: Live Collective match smoke check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/live-collective-smoke.yml'
+      - 'scripts/live-collective-smoke.mjs'
+  workflow_dispatch:
+    inputs:
+      expected_watos_price:
+        description: Optional independently checked Wato's AUD price
+        required: false
+        type: string
+      expected_partner_price:
+        description: Optional independently checked partner AUD price
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+      - name: Verify same Collective product across public storefronts
+        env:
+          EXPECTED_WATOS_PRICE: ${{ github.event_name == 'push' && '319.30' || inputs.expected_watos_price }}
+          EXPECTED_PARTNER_PRICE: ${{ github.event_name == 'push' && '310.00' || inputs.expected_partner_price }}
+        run: node scripts/live-collective-smoke.mjs
