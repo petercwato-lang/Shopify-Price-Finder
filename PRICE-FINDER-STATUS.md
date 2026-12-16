@@ -75,7 +75,7 @@ Source proposal: Frank, Competitor price extractor proposal for Larry.zip (7 Dec
 - A signed quote receipt binds retrieved evidence to the authenticated shop, product, variant, exact URL, price and currency; expires 30 minutes after retrieval. Tampered or expired receipts fail, not silently reclassified. The seller explicitly checks matching product, variation, pack size, sale price and currency. No automatic matching claim.
 - Re-read own Shopify product and first variant through the authenticated Admin API before saving. Do not trust browser-supplied title or changed price/currency/variant. The app compares product prices only, excluding shipping and checkout charges.
 - Separate own-store authorised proof from approved competitor sources; manual price has no automated retrieval timestamp. Failed checks never replace prices. Cached and historical saved quotes are labelled; no automatic repricing. Remove template navigation link.
-- Local Node tests: 64 passed. CI and laptop migration acceptance pending until verified. This additive dev SQLite migration must run with backup before rechecking a saved row. No production database or hosting provisioned.
+- Local Node tests: 64 passed. CI #102 passed regression tests, Prisma, fresh-process save persistence and shop isolation, typecheck, lint and full application build; PR #38 merged as 58295c75cc06848fe889bb6736a474a908af44a4. https://github.com/petercwato-lang/Shopify-Price-Finder/actions/runs/49728196501. Real laptop migration acceptance remains pending. This additive dev SQLite migration must run with backup before rechecking a saved row. No production database or hosting provisioned.
 
 ### Gate before inviting merchants (from Sidekick 16 Dec)
 | Check | Evidence/status |
@@ -86,8 +86,12 @@ Source proposal: Frank, Competitor price extractor proposal for Larry.zip (7 Dec
 | Secrets server-side | Server session and receipt secret only; never disclose tokens; verify production logs. |
 | Distinguish own-store API from competitors | Patch labels Wato own-store reference separately; independent retailer permission still needed. |
 | Same variant, pack, pricing, currency; shipping excluded | Merchant verification + live first-variant and currency validation; automatic equivalence not claimed; physical variant checks pending. |
-| Time/source and cache labels | Implemented in patch; migration/live regression pending. |
+| Time/source and cache labels | Implemented; migration and isolated database tests passed CI, real laptop regression pending. |
 | Failures and 429s | Existing extraction regression tests, rate limits honoured; no retry loop or disguised requests; live independent retailer tests pending. |
 | No automatic changes to Shopify prices | Read-only production permission already merged; no repricing. |
 | Privacy / billing / support / listing | Signed privacy handlers tested in CI #99; production delivery, billing and listing approval pending. |
 | Pilot | 3–5 consenting merchants, limited sample; track successful checks, mismatches, stale prices, 429s and support requests. Zero unresolved isolation issues/fake successes before broader release. |
+
+## Collective pilot outreach (16 December 2026)
+- Verified the live connected roster in Wato's Shopify admin: 16 suppliers and four retailers, including Mr Swagman in both roles; 19 unique businesses. Sent an individual permission request to each of the 19. The original Mr Swagman email requested the Biker Swag test; the other 18 also ask for optional pilot interest following Shopify review. No installation, fees, price changes, customer data, public results, passwords, or repeated requests requested. Former or unconnected partners omitted.
+- Contacted: Beach Soul; Carbon Offroad; EUNORAU E-BIKE AU; El Dingo; Jacaru Australia; Larrikin Gear; MAXTRAX Australia; Moon Rituals; Mr Swagman; My Store (WOCHT); Pantsnsox; Plow Surf Co.; Primebay; Quillbay Labs; Salelink; Simply Wholesale; Surfpaints; The Bush Company; amp racing. Awaiting responses. Permission to test and interest in a pilot are separate; do not act on silence or treat a Collective connection as consent. Pilot merchant selection and independent live extraction still pending. No third-party automated checks performed as part of the outreach.
