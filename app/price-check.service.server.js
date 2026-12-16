@@ -2,6 +2,8 @@
 // Development process only; no sessions, cookies, credentials or database data cached.
 import { extractCompetitorPrice, PriceExtractionError, validateUrl, requireProductLink } from "./competitor-price.server.js";
 
+import { findAuthorisedSource, extractAuthorisedStorefrontPrice } from "./authorised-storefront.server.js";
+
 const hostKey = (host) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
 const paced = (retryAt) => {
   const failure = new PriceExtractionError("CHECK_PACED",
@@ -13,6 +15,7 @@ const paced = (retryAt) => {
 export function createPriceCheckService({
   now = Date.now, extract = extractCompetitorPrice, ttlMs = 30 * 60_000,
   minGapMs = 5_000, maxEntries = 256, maxHosts = 512,
+  selectSource = findAuthorisedSource, extractAuthorised = extractAuthorisedStorefrontPrice,
 } = {}) {
   const snapshots = new Map();
   const hosts = new Map();
@@ -20,7 +23,8 @@ export function createPriceCheckService({
     const url = requireProductLink(validateUrl(raw));
     // Preserve the full URL, including variant and market query parameters.
     // Scope snapshots to the authenticated shop; never reuse a tenant's URL in another shop.
-    const key = JSON.stringify([shop, url.href]);
+    const source = selectSource(shop, url);
+    const key = JSON.stringify([shop, url.href, source?.shopDomain ?? null, source?.country ?? null, source?.currency ?? null]);
     const time = now();
     for (const [id, entry] of snapshots) {
       if (entry.expiresAt <= time) snapshots.delete(id);
@@ -38,7 +42,7 @@ export function createPriceCheckService({
     for (const [id, entry] of hosts) {
       if (!entry.active && entry.until <= time) hosts.delete(id);
     }
-    const host = hostKey(url.hostname);
+    const host = hostKey(source?.retailer ?? url.hostname);
     const existing = hosts.get(host);
     if (existing?.upstreamFailure) throw existing.upstreamFailure;
     if (existing) throw paced(existing.active ? time + minGapMs : existing.until);
@@ -46,7 +50,8 @@ export function createPriceCheckService({
     const reservation = { active: true, until: time + minGapMs };
     hosts.set(host, reservation);
     try {
-      const quote = await extract(url.href);
+      // Decide the source before issuing a request. Never try another source after failure.
+      const quote = source ? await extractAuthorised(url.href, source) : await extract(url.href);
       if (snapshots.size >= maxEntries) snapshots.delete(snapshots.keys().next().value);
       snapshots.set(key, { quote: { ...quote }, expiresAt: now() + ttlMs });
       return { ...quote, cached: false };

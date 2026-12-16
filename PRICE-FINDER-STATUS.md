@@ -34,6 +34,13 @@ Updated 16 December 2026 (Australia/Melbourne)
 - Shopify Sidekick confirms the appropriate separation: the installed store catalogue already uses authorized Admin GraphQL (`app/catalogue.server.js`); no change needed. External prices require permitted public access or separately authorized Storefront API / feed. Do not use the development store's token against Wato’s or another merchant; no secret values in chat, repo or logs. Tokenless Storefront GraphQL is documented for supported product queries, but permission and throttling still apply; do not automatically fall back to another API after a blocked request. Future optional source connector should be explicitly opted in, read-only, currency/variant-aware, and separately tested. A separate controlled fixture can prove the embedded request/quote path without contacting a rate-limited retailer.
 - No live store changes or further retailer requests. Manual entry is not evidence of a successful automatic check.
 
+## Authorised Shopify Storefront pilot
+- Peter explicitly approved the authorised retailer API source on 16 Dec. Verified Wato’s own primary domain, permanent Shopify domain and AUD through the connected Admin API (read only). No changes made to the live store.
+- Separate opt-in, tokenless Storefront GraphQL API (2026-10, read-only query) for the exact Price Finder test tenant in development and Wato’s. Production has no default authorised connection. Future consenting Shopify retailer connections are operator-configured per authenticated tenant using `PRICE_FINDER_AUTHORISED_STOREFRONTS` (array of tenant, retailer, shopDomain, country, currency objects; max 64, no tokens). No Admin token sent to any other retailer. A consent/onboarding flow and secure production configuration remain future work.
+- Storefront source selected before network request; distinct button and source label. Exact canonical Shopify endpoint, independently validated public IPv4, no redirects, no automatic fallback, max one outbound request, 8s timeout/256 KiB response cap. Uses country context, requires verified market/currency and exact variant, explicitly labels cached results. HTTP 429, GraphQL THROTTLED and Retry-After handled; HTTP 401/403/430 stops; no disguised requests or bypass.
+- 53 local tests passed (41 existing + 12 new covering authorisation, transport, variant, market, cache, errors and no fallback). Full CI and a single permitted live embedded Wato's price check still required. If API is also limited, stop and consider Shopify’s official signed Web Bot Auth or a separately approved partner feed; do not retry repeatedly.
+- Next HP test: restart after pulling the tested update; paste Wato’s exact product URL, verify button reads 'Check authorised price', click once. Expected Biker Swag 319.30 AUD based on earlier independent reference. Actual quote, AUD and stock/variant must be verified; do not overwrite the saved Mr Swagman comparison. No live-store modification.
+
 ## Dev-store acceptance checklist
 1. Pull current main and run npm test and npm run build. Start npm run dev (stop previous dev processes first).
 2. Confirm existing test product prices load. The dashboard shows product variant if applicable and shop currency.
@@ -55,3 +62,4 @@ Updated 16 December 2026 (Australia/Melbourne)
 ## Ownership
 Larry: GitHub integration, review, app/test fixes. Frank: independent extraction and matching research. Peter: product priorities, development-store acceptance and launch approval.
 Source proposal: Frank, Competitor price extractor proposal for Larry.zip (7 December 2026). Reworked transport, parser, tests and UI integration; do not merge the raw proposal.
+

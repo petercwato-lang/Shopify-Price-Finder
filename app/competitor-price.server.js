@@ -146,7 +146,7 @@ export function pinnedLookup(ip) {
   };
 }
 
-export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
+export function requestPage(url, ip, budget, requestImpl = httpsRequest, postBody = null) {
   return new Promise((resolve, reject) => {
     let timer;
     let req;
@@ -161,12 +161,13 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
     // Keep the original host for TLS certificate validation and HTTP Host,
     // but connect ONLY to the exact IPv4 address we checked, without re-resolving.
     req = requestImpl(url, {
-      method: "GET", agent: false, family: 4, autoSelectFamily: false,
+      method: postBody === null ? "GET" : "POST", agent: false, family: 4, autoSelectFamily: false,
       lookup: pinnedLookup(ip),
       headers: {
         "user-agent": "ShopifyPriceFinder/0.1 (public product price check)",
         accept: "application/json,text/html,text/javascript;q=0.9",
         "accept-encoding": "identity",
+        ...(postBody === null ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(postBody) }),
       },
     }, (res) => {
       res.on("error", () => finish(error("HTTP_ERROR", "Website response failed.")));
@@ -179,6 +180,11 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
       if (status === 429) {
         res.destroy();
         finish(rateLimited(retryAtFromHeader(res.headers["retry-after"]), typeof res.headers["retry-after"] === "string"));
+        return;
+      }
+      if ([401, 403, 430].includes(status)) {
+        res.destroy();
+        finish(error("ACCESS_RESTRICTED", "The website denied automated access (HTTP " + status + "). Enter the verified price manually."));
         return;
       }
       if (status !== 200) {
@@ -206,13 +212,14 @@ export function requestPage(url, ip, budget, requestImpl = httpsRequest) {
           res.destroy();
         } else chunks.push(chunk);
       });
-      res.on("end", () => finish(null, { status, text: Buffer.concat(chunks).toString("utf8") }));
+      res.on("end", () => finish(null, { status, text: Buffer.concat(chunks).toString("utf8"), retryAfter: typeof res.headers["retry-after"] === "string" ? res.headers["retry-after"] : undefined }));
       res.on("aborted", () => finish(error("HTTP_ERROR", "Website response was interrupted.")));
     });
     req.on("error", () => finish(error("HTTP_ERROR", "Could not reach the competitor website.")));
     try {
       timer = setTimeout(() => finish(error("TIMEOUT", "The website took too long.")), remaining(budget.deadline));
-      req.end();
+      if (postBody === null) req.end();
+      else req.end(postBody);
     } catch (cause) { finish(cause); }
   });
 }
@@ -228,6 +235,7 @@ async function safePage(raw, budget, deps, stage) {
     try {
       page = await (deps.requestPage ?? requestPage)(url, ip, budget);
       if (page.status === 429) throw rateLimited(retryAtFromHeader(page.retryAfter), typeof page.retryAfter === "string");
+      if ([401, 403, 430].includes(page.status)) throw error("ACCESS_RESTRICTED", "The website denied automated access (HTTP " + page.status + "). Enter the verified price manually.");
     } catch (cause) {
       if (cause.code === "RATE_LIMITED") {
         const until = cause.retryAt ?? Date.now() + DEFAULT_COOLDOWN_MS;
@@ -235,8 +243,8 @@ async function safePage(raw, budget, deps, stage) {
         // Actual upstream 429 only; cooldown checks above never make or log another request.
         // Do not log URL paths, query strings, cookies, headers, tokens or merchant IDs.
         const diagnostic = {
-          event: "upstream_rate_limited", at: new Date().toISOString(),
-          host: url.hostname, stage, status: 429,
+          event: cause.upstreamStatus === 200 ? "graphql_throttled" : "upstream_rate_limited", at: new Date().toISOString(),
+          host: url.hostname, stage, status: cause.upstreamStatus ?? 429,
           retryAfterProvided: Boolean(cause.retryAfterProvided),
           retryAfterSeconds: Math.max(1, Math.ceil((until - Date.now()) / 1000)),
         };
@@ -257,6 +265,42 @@ async function safePage(raw, budget, deps, stage) {
     return { ...page, url: url.href };
   }
   throw error("LIMIT", "Website redirected too many times.");
+}
+
+// Separate, fixed-destination transport for an operator-approved Shopify source.
+// No arbitrary URL POST, credentials, redirects, checkout, mutations or fallback.
+export async function requestStorefrontProduct(shopDomain, query, variables, deps = {}) {
+  if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shopDomain)) {
+    throw error("SOURCE_CONFIG_INVALID", "Invalid authorised Shopify source.");
+  }
+  const endpoint = "https://" + shopDomain + "/api/2026-10/graphql.json";
+  const budget = { deadline: Date.now() + TIME_LIMIT, bytes: 256 * 1024, requests: 0 };
+  const body = JSON.stringify({ query, variables });
+  const request = deps.postPage ?? ((url, ip, limit, payload) => requestPage(url, ip, limit, httpsRequest, payload));
+  const page = await safePage(endpoint, budget, {
+    ...deps,
+    requestPage: async (url, ip, limit) => {
+      const response = await request(url, ip, limit, body);
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        throw error("ACCESS_RESTRICTED", "The authorised API redirected. No additional request was made.");
+      }
+      // GraphQL can return a throttle inside HTTP 200. Observe the same cooldown
+      // and never retry or switch to the public product page.
+      if (response.status === 200 && typeof response.text === "string") {
+        let data;
+        try { data = JSON.parse(response.text); }
+        catch { throw error("UNSUPPORTED_CONTENT", "The authorised API did not return JSON."); }
+        if (Array.isArray(data?.errors) && data.errors.some(e => e?.extensions?.code === "THROTTLED")) {
+          const failure = rateLimited(retryAtFromHeader(response.retryAfter), typeof response.retryAfter === "string");
+          failure.upstreamStatus = 200;
+          failure.message = "The authorised Shopify API reported throttling. Wait before checking again, or enter the verified price manually.";
+          throw failure;
+        }
+      }
+      return response;
+    },
+  }, "authorised_storefront_graphql");
+  return JSON.parse(page.text);
 }
 
 // Machine-readable single prices only. No guessing from ranges or page text.
