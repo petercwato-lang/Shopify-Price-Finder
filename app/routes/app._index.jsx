@@ -6,10 +6,12 @@ import { useEffect, useId, useState } from "react";
 import db from "../db.server";
 import { authenticate } from "../shopify.server";
 import { loadCataloguePage } from "../catalogue.server";
+import { publicAuthorisedSources } from "../authorised-storefront.server";
 
 export async function loader({ request }) {
   const { admin, session } = await authenticate.admin(request);
-  return loadCataloguePage({ admin, db, shop: session.shop, url: request.url });
+  const catalogue = await loadCataloguePage({ admin, db, shop: session.shop, url: request.url });
+  return { ...catalogue, authorisedSources: publicAuthorisedSources(session.shop) };
 }
 
 function formatMoney(value, currency) {
@@ -30,7 +32,7 @@ function retryHint(seconds) {
   return " Wait at least " + Math.ceil(seconds / 86400) + " day(s).";
 }
 
-function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
+function ProductRow({ product, savedComparison, currency, hidden, onSaved, authorisedSources }) {
   const shopify = useAppBridge();
   const id = useId();
   const [checking, setChecking] = useState(false);
@@ -141,6 +143,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
     if (["https:", "http:"].includes(url.protocol) && url.hostname.includes(".") && !url.username && !url.password) link = url.href;
   } catch { /* Keep invalid links inactive. */ }
 
+  const approvedSource = link && authorisedSources?.find(source => source.hosts.includes(new URL(link).hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "")));
   return (
     <tr hidden={hidden}>
       <td style={styles.cell}>
@@ -202,13 +205,14 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
           <div style={{ marginBottom: 12 }}>
             <button type="button" style={styles.checkButton} onClick={checkPrice}
               disabled={checking || isSaving || !competitorUrl.trim()}>
-              {checking ? "Checking price…" : "Check competitor price"}
+              {checking ? "Checking price…" : approvedSource ? "Check authorised price" : "Check competitor price"}
             </button>
+            {approvedSource && <div style={styles.hint}>Authorised Shopify Storefront API · {approvedSource.country} · {approvedSource.currency}</div>}
             {checkError && <div role="status" style={styles.rowError}>{checkError}</div>}
             {quote && (
               <div style={styles.quote} role="status">
                 <strong>{quote.currency ? formatMoney(quote.price, quote.currency) : String(quote.price) + " (currency unknown)"}</strong>
-                <div>{quote.title || "Product price"} · {quote.source}</div>
+                <div>{quote.title || "Product price"}{quote.variantTitle && quote.variantTitle !== "Default Title" ? " · " + quote.variantTitle : ""} · {quote.source}</div>
                 <div>{quote.cached ? "Cached price (not a new check)" : "Retrieved price"} · Checked {new Date(quote.fetchedAt).toLocaleString("en-AU")}</div>
                 <div>Stock: {quote.availability.replaceAll("_", " ")}</div>
                 {quote.compareAtPrice !== null && <div>Regular price: {quote.currency ? formatMoney(quote.compareAtPrice, quote.currency) : quote.compareAtPrice}</div>}
@@ -290,7 +294,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved }) {
 }
 
 export default function Index() {
-  const { products, comparisons, currency, pageInfo } = useLoaderData();
+  const { products, comparisons, currency, pageInfo, authorisedSources } = useLoaderData();
   const location = useLocation();
   const navigation = useNavigation();
   function cataloguePage(direction, cursor) {
@@ -355,6 +359,7 @@ export default function Index() {
                     key={product.id}
                     product={product}
                     currency={currency}
+                    authorisedSources={authorisedSources}
                     hidden={!visibleProducts.includes(product)}
                     savedComparison={justSaved[product.id] || comparisons?.[product.id] || null}
                     onSaved={recordSave}
