@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { comparisonSelect } from "../app/comparison-evidence.js";
 import { loadCataloguePage } from "../app/catalogue.server.js";
 const shop = "test.myshopify.com";
 function fixture() {
@@ -8,7 +9,7 @@ function fixture() {
     shop: { currencyCode: "AUD" },
     products: {
       nodes: [
-        { id:"gid://shopify/Product/1", title:"Chair", variants:{nodes:[{title:"Blue",price:"99.00"}]} },
+        { id:"gid://shopify/Product/1", title:"Chair", variants:{nodes:[{id:"gid://shopify/ProductVariant/12",title:"Blue",price:"99.00"}]} },
         { id:"gid://shopify/Product/2", title:"No price", variants:{nodes:[]} }
       ],
       pageInfo:{hasNextPage:true,hasPreviousPage:false,startCursor:"abc",endCursor:"def"}
@@ -23,7 +24,9 @@ test("first catalogue page is limited to 50; comparisons query uses shop plus lo
   const page=await loadCataloguePage({admin:f.admin,db:f.db,shop,url:"https://app.example/app"});
   assert.deepEqual(f.variables,{first:50,after:null,last:null,before:null});
   assert.deepEqual(f.where,{shop,productId:{in:f.data.products.nodes.map(p=>p.id)}});
-  assert.deepEqual(f.select,{productId:true,competitorPrice:true,competitorUrl:true,updatedAt:true});
+  assert.deepEqual(f.select,comparisonSelect);
+  assert.equal(page.products[0].variantId,"gid://shopify/ProductVariant/12");
+  assert.equal(page.comparisons[f.data.products.nodes[0].id].competitorSource,null);
   assert.equal(page.products[0].price,99);assert.equal(page.products[0].variantTitle,"Blue");assert.equal(page.products[1].price,null);
   assert.equal(page.currency,"AUD");assert.equal(page.pageInfo.endCursor,"def");
   assert.equal(page.comparisons[f.data.products.nodes[0].id].competitorPrice,89);

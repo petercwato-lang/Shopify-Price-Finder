@@ -7,6 +7,7 @@ import db from "../db.server";
 import { authenticate } from "../shopify.server";
 import { loadCataloguePage } from "../catalogue.server";
 import { publicAuthorisedSources } from "../authorised-storefront.server";
+import { comparisonIsVerified } from "../comparison-evidence";
 
 export async function loader({ request }) {
   const { admin, session } = await authenticate.admin(request);
@@ -39,6 +40,9 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
   const [quote, setQuote] = useState(null);
   const [checkError, setCheckError] = useState("");
   const [confirmedCurrency, setConfirmedCurrency] = useState(false);
+  const [quoteMatch, setQuoteMatch] = useState(false);
+  const [matchConfirmed, setMatchConfirmed] = useState(false);
+  const [appliedQuote, setAppliedQuote] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveResult, setSaveResult] = useState(null);
   const [competitorPrice, setCompetitorPrice] = useState(
@@ -51,11 +55,13 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
   useEffect(() => {
     setCompetitorPrice(savedComparison?.competitorPrice ?? "");
     setCompetitorUrl(savedComparison?.competitorUrl ?? "");
-  }, [savedComparison?.competitorPrice, savedComparison?.competitorUrl]);
+    setMatchConfirmed(false);
+    setAppliedQuote(null);
+  }, [savedComparison?.competitorPrice, savedComparison?.competitorUrl, savedComparison?.updatedAt]);
 
   async function saveComparison(event) {
     event.preventDefault();
-    if (isSaving || checking) return;
+    if (isSaving || checking || !matchConfirmed) return;
     const body = new FormData(event.currentTarget);
     setIsSaving(true);
     setSaveResult(null);
@@ -73,6 +79,8 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
         setCompetitorPrice(data.comparison.competitorPrice);
         setCompetitorUrl(data.comparison.competitorUrl);
         setSaveResult(data);
+        setAppliedQuote(null);
+        setMatchConfirmed(false);
         onSaved(product.id, data.comparison);
       } else {
         setSaveResult({ success: false, error: data.error || "Could not save. Refresh the app and try again." });
@@ -90,12 +98,13 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
     setQuote(null);
     setCheckError("");
     setConfirmedCurrency(false);
+    setQuoteMatch(false);
     try {
       const token = await shopify.idToken();
       const response = await fetch("/app/fetch-competitor-price", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-        body: JSON.stringify({ url: competitorUrl }),
+        body: JSON.stringify({ url: competitorUrl, productId: product.id, variantId: product.variantId }),
         signal: AbortSignal.timeout(15000),
         redirect: "error",
       });
@@ -104,30 +113,38 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
         const message = data?.error || (response.status === 429
           ? "Price check temporarily limited. Wait before trying again, or enter the verified price manually."
           : "Price check failed. Enter the price manually.");
-        setCheckError(message + retryHint(data?.retryAfterSeconds));
+        setCheckError("Check failed — existing price unchanged. " + message + retryHint(data?.retryAfterSeconds));
       } else {
         setQuote(data.result);
       }
     } catch {
-      setCheckError("Could not check the price. Refresh the app or enter it manually.");
+      setCheckError("Check failed — existing price unchanged. Refresh the app or enter the verified price manually.");
     } finally {
       setChecking(false);
     }
   }
 
   function useQuote() {
-    if (!quote || (quote.currency && quote.currency !== currency) ||
+    if (!quote || !quoteMatch || (quote.currency && quote.currency !== currency) ||
         (!quote.currency && !confirmedCurrency)) return;
     setCompetitorPrice(String(quote.price));
     setCompetitorUrl(quote.url);
+    setAppliedQuote(quote);
+    setMatchConfirmed(true);
+    setSaveResult(null);
     setQuote(null);
     setConfirmedCurrency(false);
   }
 
+  const unchanged = Boolean(savedComparison) &&
+    String(competitorPrice).trim() !== "" && Number(competitorPrice) === savedComparison.competitorPrice &&
+    competitorUrl === savedComparison.competitorUrl;
+  const savedVerified = unchanged && comparisonIsVerified({ comparison: savedComparison, currency, variantId: product.variantId });
+  const legacyUnverified = unchanged && !savedVerified && !matchConfirmed;
   const competitorNumber = Number(competitorPrice);
   const hasCompetitorPrice =
     String(competitorPrice).trim() !== "" && Number.isFinite(competitorNumber) && competitorNumber >= 0 && product.price !== null;
-  const difference = hasCompetitorPrice
+  const difference = hasCompetitorPrice && !legacyUnverified
     ? Math.round((product.price - competitorNumber) * 1e6) / 1e6
     : null;
 
@@ -156,7 +173,10 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
       <td style={styles.cell}>
         <form onSubmit={saveComparison}>
           <input type="hidden" name="productId" value={product.id} />
-          <input type="hidden" name="productTitle" value={product.title} />
+          <input type="hidden" name="variantId" value={product.variantId ?? ""} />
+          <input type="hidden" name="currency" value={currency} />
+          <input type="hidden" name="matchConfirmed" value={matchConfirmed ? "yes" : "no"} />
+          <input type="hidden" name="quoteReceipt" value={appliedQuote?.receipt ?? ""} />
           <input type="hidden" name="shopifyPrice" value={product.price} />
 
           <div style={styles.fieldGroup}>
@@ -169,7 +189,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
               step={10 ** -new Intl.NumberFormat("en-AU", { style: "currency", currency }).resolvedOptions().maximumFractionDigits}
               placeholder="0.00"
               value={competitorPrice}
-              onChange={(event) => setCompetitorPrice(event.target.value)}
+              onChange={(event) => { setCompetitorPrice(event.target.value); setAppliedQuote(null); setMatchConfirmed(false); setSaveResult(null); }}
               style={styles.priceInput}
               disabled={isSaving}
               required
@@ -190,6 +210,9 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
               value={competitorUrl}
               onChange={(event) => {
                 setCompetitorUrl(event.target.value);
+                setAppliedQuote(null);
+                setMatchConfirmed(false);
+                setSaveResult(null);
                 setQuote(null);
                 setCheckError("");
                 setConfirmedCurrency(false);
@@ -204,19 +227,20 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
 
           <div style={{ marginBottom: 12 }}>
             <button type="button" style={styles.checkButton} onClick={checkPrice}
-              disabled={checking || isSaving || !competitorUrl.trim()}>
+              disabled={checking || isSaving || !competitorUrl.trim() || !product.variantId}>
               {checking ? "Checking price…" : approvedSource ? "Check authorised price" : "Check competitor price"}
             </button>
-            {approvedSource && <div style={styles.hint}>Authorised Shopify Storefront API · {approvedSource.country} · {approvedSource.currency}</div>}
+            {approvedSource && <div style={styles.hint}>{approvedSource.ownStore ? "Own-store reference (not independent competitor)" : "Authorised retailer"} · Shopify Storefront API · {approvedSource.country} · {approvedSource.currency}</div>}
             {checkError && <div role="status" style={styles.rowError}>{checkError}</div>}
             {quote && (
               <div style={styles.quote} role="status">
                 <strong>{quote.currency ? formatMoney(quote.price, quote.currency) : String(quote.price) + " (currency unknown)"}</strong>
                 <div>{quote.title || "Product price"}{quote.variantTitle && quote.variantTitle !== "Default Title" ? " · " + quote.variantTitle : ""} · {quote.source}</div>
-                <div>{quote.cached ? "Cached price (not a new check)" : "Retrieved price"} · Checked {new Date(quote.fetchedAt).toLocaleString("en-AU")}</div>
+                <div>{quote.cached ? "Cached price — potentially outdated" : "Retrieved price"} · Checked {new Date(quote.fetchedAt).toLocaleString("en-AU")}</div>
                 <div>Stock: {quote.availability.replaceAll("_", " ")}</div>
                 {quote.compareAtPrice !== null && <div>Regular price: {quote.currency ? formatMoney(quote.compareAtPrice, quote.currency) : quote.compareAtPrice}</div>}
-                <div>Check the exact product, variant, stock and currency before using this price.</div>
+                <div>Product price only. Shipping, duties and other checkout costs are excluded.</div>
+                <label style={{ display: "block", marginTop: 8 }}><input type="checkbox" checked={quoteMatch} onChange={(event) => setQuoteMatch(event.target.checked)} /> I verified the same product, variant, pack size and sale price.</label>
                 {quote.currency && quote.currency !== currency && <div style={styles.rowError}>Different currency — enter a verified {currency} price manually.</div>}
                 {!quote.currency && (
                   <label style={{ display: "block", marginTop: 8 }}>
@@ -225,19 +249,31 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
                   </label>
                 )}
                 <button type="button" style={styles.checkButton} onClick={useQuote}
-                  disabled={isSaving || Boolean(quote.currency && quote.currency !== currency) || (!quote.currency && !confirmedCurrency)}>
+                  disabled={isSaving || !quoteMatch || Boolean(quote.currency && quote.currency !== currency) || (!quote.currency && !confirmedCurrency)}>
                   Use this price
                 </button>
               </div>
             )}
           </div>
+          {appliedQuote && <div style={styles.hint}>Applied quote: {appliedQuote.source} · {appliedQuote.cached ? "Cached · " : ""}Checked {new Date(appliedQuote.fetchedAt).toLocaleString("en-AU")}. Save to retain this evidence. <button type="button" style={styles.checkButton} onClick={() => { setAppliedQuote(null); setMatchConfirmed(false); }}>Use manual entry instead</button></div>}
+          {legacyUnverified && <div style={styles.rowError}>Previously saved price — currency or variant evidence unavailable. Verify again before comparing.</div>}
+          {savedVerified && !appliedQuote && <div style={styles.hint}>
+            {savedComparison.competitorSource === "manual" ? "Saved manual price (not an automated check)" : savedComparison.competitorSource}
+            {savedComparison.competitorCheckedAt && <div>Last retrieved {new Date(savedComparison.competitorCheckedAt).toLocaleString("en-AU")}{savedComparison.competitorCached ? " · Cached when applied" : ""} · Historical price; recheck for current price.</div>}
+            {savedComparison.competitorCurrencyConfirmed && <div>Currency confirmed by merchant: {currency}</div>}
+            {savedComparison.competitorVariantTitle && <div>Compared variant: {savedComparison.competitorVariantTitle}</div>}
+            <div>Saved {new Date(savedComparison.updatedAt).toLocaleString("en-AU")}</div>
+          </div>}
+          {!appliedQuote && <label style={{ ...styles.hint, display: "block", marginBottom: 8 }}>
+            <input type="checkbox" checked={matchConfirmed} disabled={isSaving || checking} onChange={event => { setMatchConfirmed(event.target.checked); setSaveResult(null); }} /> I verified the same product, variant, pack size, sale price and {currency}. This saves a manual price.
+          </label>}
           <button
             type="submit"
             style={{
               ...styles.saveButton,
               ...(isSaving ? styles.disabledButton : {}),
             }}
-            disabled={isSaving || checking || product.price === null}
+            disabled={isSaving || checking || !matchConfirmed || !product.variantId || product.price === null}
           >
             {isSaving
               ? "Saving..."
@@ -249,14 +285,15 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
           {saved && <div style={styles.savedMessage}>✓ Comparison saved</div>}
           {error && <div style={styles.rowError}>{error}</div>}
           {savedComparison?.updatedAt && !saved && (
-            <div style={styles.lastSaved}>Saved comparison</div>
+            <div style={styles.lastSaved}>Previously saved comparison</div>
           )}
         </form>
       </td>
 
       <td style={styles.cell}>
+        {difference !== null && !savedVerified && <div style={styles.hint}>Unsaved estimate</div>}
         {difference === null ? (
-          <span style={styles.muted}>{product.price === null ? "Shopify price unavailable" : "Enter competitor price"}</span>
+          <span style={styles.muted}>{legacyUnverified ? "Verify saved comparison" : product.price === null ? "Shopify price unavailable" : "Enter competitor price"}</span>
         ) : difference > 0 ? (
           <div style={styles.dearer}>
             +{formatMoney(difference, currency)}
@@ -294,7 +331,7 @@ function ProductRow({ product, savedComparison, currency, hidden, onSaved, autho
 }
 
 export default function Index() {
-  const { products, comparisons, currency, pageInfo, authorisedSources } = useLoaderData();
+  const { products, comparisons, currency, pageInfo, authorisedSources, loadedAt } = useLoaderData();
   const location = useLocation();
   const navigation = useNavigation();
   function cataloguePage(direction, cursor) {
@@ -318,10 +355,11 @@ export default function Index() {
       <div style={styles.header}>
         <h1 style={styles.title}>Shopify Price Finder</h1>
         <p style={styles.subtitle}>
-          Compare Shopify prices with public competitor prices. Check and review a quote before using it.
+          Compare product prices, excluding shipping and checkout costs. Verify each match before saving.
         </p>
         <div style={styles.summary}>
           {products.length} products on this page · {savedCount} saved comparisons on this page · {currency}
+          <div style={styles.hint}>Your prices: Shopify Admin API · Loaded {new Date(loadedAt).toLocaleString("en-AU")}</div>
         </div>
       </div>
 
@@ -336,7 +374,7 @@ export default function Index() {
             {pageInfo?.hasNextPage && pageInfo.endCursor && <Link to={cataloguePage("after", pageInfo.endCursor)} style={styles.link}>Next 50</Link>}
             {navigation.state !== "idle" && <span role="status">Loading…</span>}
           </div>
-          <p style={{ color: "#6d7175", fontSize: 13 }}>Development preview: price checks never save comparisons or change Shopify prices. Retailer limits are respected; manual entry is always available.</p>
+          <p style={{ color: "#6d7175", fontSize: 13 }}>Price checks never change your Shopify prices or automatically save comparisons. Retailer limits are respected; manual entry is always available.</p>
         </div>
         {products.length > 0 && visibleProducts.length === 0 && <div style={styles.empty}>No matching products on this page.</div>}
         {products.length === 0 ? (
