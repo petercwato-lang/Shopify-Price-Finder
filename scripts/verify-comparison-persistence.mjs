@@ -1,5 +1,10 @@
 /* eslint-env node */
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import "@shopify/shopify-app-react-router/adapters/node";
+import { shopifyApp, AppDistribution, ApiVersion } from "@shopify/shopify-app-react-router/server";
+import { PrismaSessionStorage } from "@shopify/shopify-app-session-storage-prisma";
+import { handleComplianceWebhook } from "../app/compliance.server.js";
 import { spawnSync } from "node:child_process";
 import { cpSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,6 +93,63 @@ if (process.argv[2] === "--read-back") {
     const reopened = spawnSync(process.execPath, [process.argv[1], "--read-back", dbUrl], {stdio: "inherit"});
     assert.equal(reopened.status, 0, "Read-back after process restart failed");
     console.log("PASS: authenticated save, update, rejection of invalid input and shop-scoped reload.");
+
+    // Test the real Shopify SDK against signed synthetic requests and the
+    // same isolated temporary database. Never use live merchant credentials.
+    db = new PrismaClient({datasourceUrl: dbUrl});
+    const secret = "price-finder-ci-fake-webhook-secret";
+    const shopify = shopifyApp({
+      apiKey: "price-finder-ci-fake-key",
+      apiSecretKey: secret,
+      apiVersion: ApiVersion.July26,
+      scopes: ["read_products"],
+      appUrl: "https://app.example",
+      authPathPrefix: "/auth",
+      distribution: AppDistribution.AppStore,
+      sessionStorage: new PrismaSessionStorage(db),
+    });
+    // No offline session for A: simulate a shop that already uninstalled.
+    for (const shop of [shopA, shopB]) {
+      await db.session.create({data: {
+        id: "synthetic-" + shop, shop, state: "", accessToken: "synthetic-only",
+      }});
+    }
+    const cleared = [];
+    const send = async (topic, domain = shopA, valid = true) => {
+      const body = JSON.stringify({shop_id: 123, shop_domain: domain});
+      const signature = createHmac("sha256", valid ? secret : "wrong-secret").update(body).digest("base64");
+      const request = new Request("https://app.example/webhooks/compliance", {
+        method: "POST", body, headers: {
+          "content-type": "application/json",
+          "x-shopify-hmac-sha256": signature,
+          "x-shopify-shop-domain": shopA,
+          "x-shopify-topic": topic,
+          "x-shopify-api-version": "2026-07",
+          "x-shopify-webhook-id": "00000000-0000-4000-8000-000000000001",
+          "x-shopify-event-id": "00000000-0000-4000-8000-000000000002",
+        },
+      });
+      return handleComplianceWebhook({
+        request, authenticate: shopify.authenticate, db,
+        clearShopSnapshots: (shop) => cleared.push(shop),
+      });
+    };
+    await assert.rejects(() => send("shop/redact", shopA, false), (error) => error.status === 401);
+    assert.equal((await send("shop/redact", shopB)).status, 400);
+    assert.equal((await send("customers/data_request")).status, 200);
+    assert.equal((await send("customers/redact")).status, 200);
+    assert.equal(await db.priceComparison.count(), 2);
+    assert.equal(await db.session.count(), 2);
+    assert.deepEqual(cleared, []);
+    assert.equal((await send("shop/redact")).status, 200);
+    assert.equal((await send("shop/redact")).status, 200);
+    assert.equal(await db.priceComparison.count({where: {shop: shopA}}), 0);
+    assert.equal(await db.session.count({where: {shop: shopA}}), 0);
+    assert.equal(await db.priceComparison.count({where: {shop: shopB}}), 1);
+    assert.equal(await db.session.count({where: {shop: shopB}}), 1);
+    assert.deepEqual(cleared, [shopA, shopA]);
+    console.log("PASS: real Shopify HMAC validation and repeatable, isolated privacy redaction.");
+
   } finally {
     if (db) await db.$disconnect();
     rmSync(dir, {recursive: true, force: true});

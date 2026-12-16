@@ -19,7 +19,8 @@ export function createPriceCheckService({
 } = {}) {
   const snapshots = new Map();
   const hosts = new Map();
-  return async function checkPrice(shop, raw) {
+  const inFlight = new Set();
+  async function checkPrice(shop, raw) {
     const url = requireProductLink(validateUrl(raw));
     // Preserve the full URL, including variant and market query parameters.
     // Scope snapshots to the authenticated shop; never reuse a tenant's URL in another shop.
@@ -49,11 +50,15 @@ export function createPriceCheckService({
     if (hosts.size >= maxHosts) throw paced(time + minGapMs);
     const reservation = { active: true, until: time + minGapMs };
     hosts.set(host, reservation);
+    const pending = { shop, invalidated: false };
+    inFlight.add(pending);
     try {
       // Decide the source before issuing a request. Never try another source after failure.
       const quote = source ? await extractAuthorised(url.href, source) : await extract(url.href);
-      if (snapshots.size >= maxEntries) snapshots.delete(snapshots.keys().next().value);
-      snapshots.set(key, { quote: { ...quote }, expiresAt: now() + ttlMs });
+      if (!pending.invalidated) {
+        if (snapshots.size >= maxEntries) snapshots.delete(snapshots.keys().next().value);
+        snapshots.set(key, { shop, quote: { ...quote }, expiresAt: now() + ttlMs });
+      }
       return { ...quote, cached: false };
     } catch (cause) {
       if (cause instanceof PriceExtractionError && cause.code === "RATE_LIMITED" && Number.isFinite(cause.retryAt)) {
@@ -62,10 +67,21 @@ export function createPriceCheckService({
       }
       throw cause;
     } finally {
+      inFlight.delete(pending);
       reservation.active = false;
       reservation.until = Math.max(reservation.until, now() + minGapMs);
     }
+  }
+  checkPrice.clearShop = (shop) => {
+    for (const [key, entry] of snapshots) {
+      if (entry.shop === shop) snapshots.delete(key);
+    }
+    for (const pending of inFlight) {
+      if (pending.shop === shop) pending.invalidated = true;
+    }
   };
+  return checkPrice;
 }
 
 export const checkCompetitorPrice = createPriceCheckService();
+export const clearShopPriceSnapshots = (shop) => checkCompetitorPrice.clearShop(shop);
