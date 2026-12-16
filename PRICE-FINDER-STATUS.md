@@ -1,5 +1,5 @@
 # Shopify Price Finder — build status
-Updated 15 December 2026 (Australia/Melbourne)
+Updated 16 December 2026 (Australia/Melbourne)
 
 ## Testable development milestone
 - [x] Shopify embedded dashboard, live products and first-variant price (previous dev-store verification).
@@ -10,10 +10,10 @@ Updated 15 December 2026 (Australia/Melbourne)
 - [x] Authenticated JSON POST using an App Bridge ID token, separate from save route; does not change Shopify or database.
 - [x] Resource constraints: public HTTPS DNS names only, validated and pinned public IPv4 connection, independently checked redirects, 8s total outbound deadline, 2 MiB shared response budget, max 4 outbound requests, at most 3 simultaneous checks per process and 1 per shop. No new dependencies or paid services.
 - [x] Live embedded store opened; merchant reported successful manual save and comparison remaining visible (15 Dec laptop session). App Bridge ID token now sent on save; schema unchanged. Restart persistence and shop isolation still need explicit acceptance.
-- [x] Previous GitHub CI #86 passed (26 unit tests, Prisma, type checking, lint and full build).
+- [x] Previous GitHub CI #87 passed (32 unit tests, Prisma, type checking, lint and full build).
 - [x] Retailer HTTP 429 correctly distinguished from app busy; no fallback requests when rate-limited. Bounded per-process hostname cooldown, honoring Retry-After or waiting at least one minute by default; manual entry remains available. Obvious listing/collection URLs rejected before contacting the retailer.
 - [x] Local Node unit tests (32), including cooldown, link validation and existing extractor safety, plus catalogue loader. Run npm test.
-- [ ] Live automatic extraction acceptance against an accessible, equivalent individual product page in the same currency. Hema Maps collection URL returned HTTP 429 in the 15 Dec laptop test; the test store displayed USD. Do not try to circumvent retailer restrictions.
+- [ ] Live storefront smoke check: authorized Wato’s public product page; one bounded check through the actual extractor, independent displayed-price reference, no affiliate or checkout requests. Run result pending.\n- [ ] Temporary SQLite integration test: actual save code with mocked authenticated shops, migration deploy, update, invalid request rejection, and independent fresh-process dashboard read-back. CI result pending.\n- [ ] Live automatic extraction acceptance against an accessible, equivalent individual product page in the same currency. Hema Maps collection URL returned HTTP 429 in the 15 Dec laptop test; the test store displayed USD. Do not try to circumvent retailer restrictions.
 - [ ] Confirm comparison remains saved after stopping/restarting the dev server; verify shop isolation.
 
 ## Dev-store acceptance checklist

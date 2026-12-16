@@ -26,6 +26,8 @@ jobs:
         run: npx prisma generate && npx prisma validate
       - name: Run regression tests
         run: npm test
+      - name: Verify save persistence and shop isolation in a temporary database
+        run: node scripts/verify-comparison-persistence.mjs
       - name: Generate route types and typecheck
         run: npm run typecheck
       - name: Run ESLint
